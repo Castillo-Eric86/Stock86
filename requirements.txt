@@ -1,5 +1,7 @@
 # Interfaz de escritorio (Qt)
-PySide6>=6.6
+# Essentials alcanza: la app solo usa QtCore, QtGui y QtWidgets.
+# Con el paquete PySide6 completo se descargan ~200 MB de Addons que no usamos.
+PySide6-Essentials>=6.6
 
 # Multiusuario con PostgreSQL (opcional):
 psycopg[binary]>=3.1

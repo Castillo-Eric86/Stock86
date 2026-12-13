@@ -1,14 +1,23 @@
 name: Build
 
+# La matriz completa (4 sistemas) es pesada: se corre solo al publicar una
+# versión o a pedido. Los push normales quedan cubiertos por CI (pruebas).
 on:
   push:
-    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,6 +28,7 @@ jobs:
 
   build:
     needs: test
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -40,6 +50,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          # Reutiliza las ruedas descargadas entre ejecuciones.
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       - name: Dependencias del sistema (Linux)
         if: runner.os == 'Linux'
@@ -48,9 +63,9 @@ jobs:
           sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0
 
       - name: Instalar dependencias
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+        env:
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+        run: pip install -r requirements-dev.txt
 
       - name: Compilar con PyInstaller
         run: pyinstaller --noconfirm --clean packaging/stock86.spec
@@ -79,6 +94,7 @@ jobs:
     # Solo se publica una Release cuando el push es una etiqueta v*.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
