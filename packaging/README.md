@@ -22,6 +22,17 @@ pip install -r requirements-dev.txt
 pyinstaller --noconfirm --clean packaging/stock86.spec
 ```
 
+## GitHub Actions
+
+El repositorio usa dos workflows de GitHub Actions (`.github/workflows/`):
+
+- **`ci.yml`**: corre las pruebas automáticas en cada push y pull request.
+- **`build.yml`**: compila la aplicación con PyInstaller para Ubuntu, Windows
+  y macOS. Cuando se publica un tag de versión (`v*`), los ejecutables se
+  adjuntan automáticamente a la Release.
+
+Los ejecutables se descargan desde la sección **Releases** del repositorio.
+
 ## Notas
 
 - No hay compilación cruzada: cada sistema operativo compila el suyo.
