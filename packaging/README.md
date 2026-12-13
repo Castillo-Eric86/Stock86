@@ -22,29 +22,6 @@ pip install -r requirements-dev.txt
 pyinstaller --noconfirm --clean packaging/stock86.spec
 ```
 
-## GitHub Actions
-
-El workflow `.github/workflows/build.yml` corre solo:
-
-- **Push a `main`**: compila en Ubuntu 22.04, Windows, macOS Intel y macOS
-  Apple Silicon, y deja los paquetes como artefactos en **Actions**
-  (requieren cuenta de GitHub y expiran a los 90 días).
-- **Push de un tag `v*`**: además publica una **Release** pública con
-  `Stock86-linux.tar.gz`, `Stock86-windows.zip`, `Stock86-macos-intel.zip` y
-  `Stock86-macos-arm.zip`.
-
-Para publicar una versión:
-
-```bash
-git tag -a v0.1.0 -m "Stock86 0.1.0"
-git push origin v0.1.0
-```
-
-El tag tiene que empezar con `v` y conviene que coincida con `__version__` en
-`inventory/__init__.py` y con `CFBundleShortVersionString` del `.spec`.
-También se puede disparar el workflow a mano desde **Actions → Build → Run
-workflow**.
-
 ## Notas
 
 - No hay compilación cruzada: cada sistema operativo compila el suyo.
