@@ -42,10 +42,6 @@ jobs:
             artifact: linux-arm64
           - os: windows-latest
             artifact: windows
-          # Apple Silicon. Los Mac Intel ya no tienen runner gratuito;
-          # si lo necesitás, compilá en un Mac Intel con packaging/build.sh.
-          - os: macos-14
-            artifact: macos-arm
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -126,6 +122,37 @@ jobs:
         with:
           name: Stock86-linux-old
           path: Stock86-linux-old.tar.gz
+          if-no-files-found: error
+
+  # macOS es opcional: algunos repos no tienen runner Apple Silicon
+  # habilitado. Si falla, la Release se publica igual con el resto.
+  build-macos:
+    needs: test
+    runs-on: macos-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Instalar dependencias
+        env:
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+        run: pip install -r requirements-dev.txt
+      - name: Compilar con PyInstaller
+        run: pyinstaller --noconfirm --clean packaging/stock86.spec
+      - name: Empaquetar
+        run: ditto -c -k --keepParent dist/Stock86.app Stock86-macos-arm.zip
+      - name: Subir artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stock86-macos-arm
+          path: Stock86-macos-arm.zip
           if-no-files-found: error
 
   release:

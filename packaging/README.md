@@ -41,7 +41,7 @@ Los ejecutables se descargan desde la sección **Releases** del repositorio.
 | `Stock86-linux-old.tar.gz` | Linux x86_64 con glibc 2.31+ (Ubuntu 20.04+, Debian 11+) |
 | `Stock86-linux-arm64.tar.gz` | Linux ARM64 (Raspberry Pi OS de 64 bits, servidores ARM) |
 | `Stock86-windows.zip` | Windows 10/11 de 64 bits |
-| `Stock86-macos-arm.zip` | macOS en Apple Silicon |
+| `Stock86-macos-arm.zip` | macOS en Apple Silicon (si el runner está disponible) |
 
 Mac Intel: compilá desde el código fuente (`packaging/build.sh`) en ese equipo.
 
