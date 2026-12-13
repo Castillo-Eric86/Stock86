@@ -35,7 +35,11 @@ jobs:
         include:
           # Ubuntu 22.04 deja un binario compatible con más distribuciones.
           - os: ubuntu-22.04
-            artifact: linux
+            artifact: linux-x64
+          # Linux ARM64 (Raspberry Pi y servidores ARM).
+          # Si tu plan no ofrece este runner, quitá esta fila.
+          - os: ubuntu-22.04-arm
+            artifact: linux-arm64
           - os: windows-latest
             artifact: windows
           # Intel y Apple Silicon necesitan su propia compilación.
@@ -72,7 +76,7 @@ jobs:
 
       - name: Empaquetar (Linux)
         if: runner.os == 'Linux'
-        run: tar -czf Stock86-linux.tar.gz -C dist Stock86
+        run: tar -czf "Stock86-${{ matrix.artifact }}.tar.gz" -C dist Stock86
 
       - name: Empaquetar (Windows)
         if: runner.os == 'Windows'
@@ -89,8 +93,41 @@ jobs:
           path: Stock86-*
           if-no-files-found: error
 
+  # Build extra para distribuciones Linux viejas: se compila dentro de
+  # Debian 11 (glibc 2.31) en vez de Ubuntu 22.04 (glibc 2.35).
+  build-old-linux:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    container: python:3.10-bullseye
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependencias del sistema
+        run: |
+          apt-get update
+          apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0
+
+      - name: Instalar dependencias
+        env:
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+        run: pip install -r requirements-dev.txt
+
+      - name: Compilar con PyInstaller
+        run: pyinstaller --noconfirm --clean packaging/stock86.spec
+
+      - name: Empaquetar
+        run: tar -czf Stock86-linux-old.tar.gz -C dist Stock86
+
+      - name: Subir artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stock86-linux-old
+          path: Stock86-linux-old.tar.gz
+          if-no-files-found: error
+
   release:
-    needs: build
+    needs: [build, build-old-linux]
     # Solo se publica una Release cuando el push es una etiqueta v*.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest

@@ -33,6 +33,21 @@ El repositorio usa dos workflows de GitHub Actions (`.github/workflows/`):
 
 Los ejecutables se descargan desde la sección **Releases** del repositorio.
 
+## Compatibilidad de los builds
+
+| Archivo | Corre en |
+|---|---|
+| `Stock86-linux-x64.tar.gz` | Linux x86_64 con glibc 2.35+ (Ubuntu 22.04+, Debian 12+) |
+| `Stock86-linux-old.tar.gz` | Linux x86_64 con glibc 2.31+ (Ubuntu 20.04+, Debian 11+) |
+| `Stock86-linux-arm64.tar.gz` | Linux ARM64 (Raspberry Pi OS de 64 bits, servidores ARM) |
+| `Stock86-windows.zip` | Windows 10/11 de 64 bits |
+| `Stock86-macos-intel.zip` | macOS en Mac Intel |
+| `Stock86-macos-arm.zip` | macOS en Apple Silicon |
+
+No hay builds de Stock86 para Windows 7/8/XP ni para sistemas de 32 bits:
+Qt 6 (la interfaz actual) no los soporta. Para Windows 7/8 existe la versión
+reducida en `legacy/`; Windows XP no es compatible.
+
 ## Notas
 
 - No hay compilación cruzada: cada sistema operativo compila el suyo.

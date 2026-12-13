@@ -71,8 +71,12 @@ aparece una sola vez. Anotála y cambiala desde **Usuarios**.
 
 ## Descargas
 
-Los ejecutables para Ubuntu/Debian, Windows y macOS se publican en la sección
-**Releases** de este repositorio.
+Los ejecutables se publican en la sección **Releases** de este repositorio:
+Linux (x86_64 y ARM64), Windows y macOS (Intel y Apple Silicon).
+
+La interfaz usa Qt 6, así que necesita Windows 10/11 o versiones recientes de
+Linux y macOS. Para Windows 7/8 hay una versión reducida en
+[`legacy/`](legacy/) (Windows XP no es compatible).
 
 Si querés compilarlos vos mismo, mirá [packaging/README.md](packaging/README.md).
 

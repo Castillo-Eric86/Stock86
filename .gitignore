@@ -13,6 +13,9 @@ backups/
 # Configuración local (usa config.example.ini como plantilla)
 config.ini
 
+# Configuración local del editor
+.vscode/
+
 # Secretos y entorno
 .env
 .env.*

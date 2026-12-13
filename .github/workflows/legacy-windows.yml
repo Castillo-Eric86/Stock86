@@ -1,0 +1,40 @@
+name: Legacy Windows build
+
+# Compila la versión Tkinter para Windows 7/8 con Python 3.8.
+# Es manual: no afecta los builds modernos de Stock86.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+
+      - name: Instalar PyInstaller
+        env:
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+        run: pip install "pyinstaller==5.13.2"
+
+      - name: Compilar
+        run: >
+          pyinstaller --noconfirm --clean --onefile --windowed
+          --name Stock86-Legacy legacy/inventory_tkinter.py
+
+      - name: Empaquetar
+        run: Compress-Archive -Path dist/Stock86-Legacy.exe -DestinationPath Stock86-Legacy-windows.zip
+
+      - name: Subir artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stock86-legacy-windows
+          path: Stock86-Legacy-windows.zip
+          if-no-files-found: error

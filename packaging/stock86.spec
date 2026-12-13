@@ -71,6 +71,22 @@ analysis = Analysis(
     excludes=excludes,
     noarchive=False,
 )
+
+# Se descartan traducciones de Qt (usamos nuestro propio i18n) y plugins que
+# la app no usa: menos peso y arranque más rápido en equipos viejos.
+_unused_plugins = ("tls", "networkinformation", "generic", "iconengines")
+
+
+def _keep(entry) -> bool:
+    target = entry[1].replace("\\", "/").lower()
+    if "translations/" in target or target.endswith("translations"):
+        return False
+    return not any(f"/plugins/{name}/" in target for name in _unused_plugins)
+
+
+analysis.datas = [entry for entry in analysis.datas if _keep(entry)]
+analysis.binaries = [entry for entry in analysis.binaries if _keep(entry)]
+
 pyz = PYZ(analysis.pure)
 
 exe = EXE(
