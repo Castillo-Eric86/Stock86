@@ -7,6 +7,9 @@ venv/
 data.db
 data.db-wal
 data.db-shm
+*.db
+*.sqlite
+*.sqlite3
 *.db-journal
 backups/
 
@@ -35,5 +38,8 @@ dist/
 .ruff_cache/
 .mypy_cache/
 
-# Sistema
+# Editores y sistema
+.idea/
+*.swp
+*~
 .DS_Store
