@@ -72,7 +72,7 @@ aparece una sola vez. Anotála y cambiala desde **Usuarios**.
 ## Descargas
 
 Los ejecutables se publican en la sección **Releases** de este repositorio:
-Linux (x86_64 y ARM64), Windows y macOS (Intel y Apple Silicon).
+Linux (x86_64 y ARM64), Windows y macOS (Apple Silicon).
 
 La interfaz usa Qt 6, así que necesita Windows 10/11 o versiones recientes de
 Linux y macOS. Para Windows 7/8 hay una versión reducida en

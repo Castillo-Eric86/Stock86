@@ -41,8 +41,9 @@ Los ejecutables se descargan desde la sección **Releases** del repositorio.
 | `Stock86-linux-old.tar.gz` | Linux x86_64 con glibc 2.31+ (Ubuntu 20.04+, Debian 11+) |
 | `Stock86-linux-arm64.tar.gz` | Linux ARM64 (Raspberry Pi OS de 64 bits, servidores ARM) |
 | `Stock86-windows.zip` | Windows 10/11 de 64 bits |
-| `Stock86-macos-intel.zip` | macOS en Mac Intel |
 | `Stock86-macos-arm.zip` | macOS en Apple Silicon |
+
+Mac Intel: compilá desde el código fuente (`packaging/build.sh`) en ese equipo.
 
 No hay builds de Stock86 para Windows 7/8/XP ni para sistemas de 32 bits:
 Qt 6 (la interfaz actual) no los soporta. Para Windows 7/8 existe la versión
