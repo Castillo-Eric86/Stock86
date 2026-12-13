@@ -1,0 +1,36 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Base de datos y respaldos locales (contienen datos reales)
+data.db
+data.db-wal
+data.db-shm
+*.db-journal
+backups/
+
+# Configuración local (usa config.example.ini como plantilla)
+config.ini
+
+# Secretos y entorno
+.env
+.env.*
+*.log
+*.pem
+*.key
+
+# Exportaciones
+*.csv
+
+# Artefactos de compilación
+build/
+dist/
+
+# Cachés de herramientas
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Sistema
+.DS_Store

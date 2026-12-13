@@ -1,0 +1,5 @@
+# Interfaz de escritorio (Qt)
+PySide6>=6.6
+
+# Multiusuario con PostgreSQL (opcional):
+psycopg[binary]>=3.1

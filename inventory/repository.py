@@ -1,0 +1,419 @@
+# Acceso a datos del inventario y registro de auditoría.
+
+from __future__ import annotations
+
+from typing import Any, Iterator, Sequence
+
+from . import nowStr
+from .db import Database
+from .i18n import tr
+from .models import Page, Product
+
+
+_INSERT_SQL = (
+    "INSERT INTO inventario (nombre, precio, cantidad, categoria, stock_minimo, "
+    "codigo_barras, creado_en, actualizado_en, creado_por, actualizado_por) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+_INSERT_RETURNING_SQL = _INSERT_SQL + " RETURNING item_id"
+
+
+class DuplicateError(Exception):
+    # El producto choca con una restricción UNIQUE (por ejemplo, código de barras).
+    pass
+
+
+class NotFoundError(Exception):
+    # El producto ya no existe (pudo borrarlo otro usuario).
+    pass
+
+
+# Traducción entre las columnas de la base (español) y el resto del código
+# (inglés). Si algún día se renombra el esquema, se toca solo este mapa.
+_productFields = {
+    "item_id": "item_id",
+    "nombre": "name",
+    "precio": "price",
+    "cantidad": "quantity",
+    "categoria": "category",
+    "stock_minimo": "min_stock",
+    "codigo_barras": "barcode",
+    "creado_en": "created_at",
+    "actualizado_en": "updated_at",
+    "creado_por": "created_by",
+    "actualizado_por": "updated_by",
+}
+
+_auditFields = {
+    "id": "id",
+    "usuario": "username",
+    "accion": "action",
+    "entidad": "entity",
+    "entidad_id": "entity_id",
+    "detalle": "detail",
+    "fecha": "created_at",
+}
+
+
+# Convierte una fila con columnas en español a claves en inglés.
+def _translateRow(row: Any, fields: dict[str, str]) -> dict[str, Any]:
+    # Convierte una fila con columnas en español a un dict con claves en inglés.
+    return {english: row[spanish] for spanish, english in fields.items()}
+
+
+# Consultas y escrituras del inventario sobre la base configurada.
+class InventoryRepository:
+    # Consultas y escrituras del inventario sobre la base configurada.
+
+    # Claves de orden que manda la interfaz -> columnas reales de la tabla.
+    sortColumns = {
+        "id": "item_id",
+        "name": "nombre",
+        "category": "categoria",
+        "price": "precio",
+        "quantity": "cantidad",
+        "min_stock": "stock_minimo",
+        "barcode": "codigo_barras",
+        "updated": "actualizado_en",
+    }
+
+    # Guarda la base que va a usar este repositorio.
+    def __init__(self, db: Database):
+        self.db = db
+
+    # ---------------------------------------------------------- lectura
+    def listProducts(
+        self,
+        search: str = "",
+        category: str | None = None,
+        page: int = 1,
+        perPage: int = 50,
+        sortBy: str = "id",
+        descending: bool = True,
+        onlyLowStock: bool = False,
+        stockStatus: str | None = None,
+        minPrice: float | None = None,
+        maxPrice: float | None = None,
+    ) -> Page:
+        # Lista productos paginados y filtrados.
+        #
+        #         Los filtros se arman en SQL (no en Python) para que la base haga el
+        #         trabajo y la interfaz solo reciba la página que va a mostrar.
+        #
+        whereSql, params = self._buildFilters(
+            search, category, onlyLowStock, stockStatus, minPrice, maxPrice
+        )
+        column = self.sortColumns.get(sortBy, "item_id")
+        direction = "DESC" if descending else "ASC"
+        offset = (page - 1) * perPage
+        with self.db.connection() as connection:
+            total = connection.execute(
+                f"SELECT COUNT(*) AS total FROM inventario{whereSql}", params
+            ).fetchone()["total"]
+            rows = connection.execute(
+                f"SELECT * FROM inventario{whereSql} "
+                f"ORDER BY {column} {direction} LIMIT ? OFFSET ?",
+                [*params, perPage, offset],
+            ).fetchall()
+        return Page(
+            rows=[_translateRow(row, _productFields) for row in rows],
+            total=int(total),
+            page=page,
+            perPage=perPage,
+        )
+
+    # Todos los productos filtrados, sin paginar.
+    def listAll(
+        self,
+        search: str = "",
+        category: str | None = None,
+        stockStatus: str | None = None,
+        minPrice: float | None = None,
+        maxPrice: float | None = None,
+    ) -> list[dict[str, Any]]:
+        # Todos los productos filtrados, sin paginar (para pruebas o usos cortos).
+        return list(self.iterAll(search, category, stockStatus, minPrice, maxPrice))
+
+    # Recorre los productos filtrados sin cargarlos en memoria.
+    def iterAll(
+        self,
+        search: str = "",
+        category: str | None = None,
+        stockStatus: str | None = None,
+        minPrice: float | None = None,
+        maxPrice: float | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        # Recorre los productos filtrados sin cargarlos todos en memoria.
+        #
+        #         Pensado para exportar inventarios grandes en equipos con poca RAM:
+        #         el cursor de la base se consume de a una fila y la conexión se cierra
+        #         cuando el generador termina.
+        #
+        whereSql, params = self._buildFilters(
+            search, category, False, stockStatus, minPrice, maxPrice
+        )
+        with self.db.connection() as connection:
+            cursor = connection.execute(
+                f"SELECT * FROM inventario{whereSql} ORDER BY item_id DESC", params
+            )
+            for row in cursor:
+                yield _translateRow(row, _productFields)
+
+    # Devuelve un producto por id, o None si no existe.
+    def getById(self, itemId: int) -> dict[str, Any] | None:
+        with self.db.connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM inventario WHERE item_id = ?", (itemId,)
+            ).fetchone()
+        return _translateRow(row, _productFields) if row is not None else None
+
+    # Categorías distintas que ya se usan en el inventario.
+    def listCategories(self) -> list[str]:
+        with self.db.connection() as connection:
+            rows = connection.execute(
+                "SELECT DISTINCT categoria FROM inventario "
+                "WHERE categoria <> '' ORDER BY categoria"
+            ).fetchall()
+        return [row["categoria"] for row in rows]
+
+    # Totales de productos, unidades y valor del inventario.
+    def getStatistics(self) -> dict[str, float]:
+        with self.db.connection() as connection:
+            row = connection.execute(
+                "SELECT COUNT(*) AS products, COALESCE(SUM(cantidad), 0) AS units, "
+                "COALESCE(SUM(precio * cantidad), 0) AS value FROM inventario"
+            ).fetchone()
+        return {
+            "products": int(row["products"]),
+            "units": int(row["units"]),
+            "value": float(row["value"]),
+        }
+
+    # Valor total agrupado por categoría, de mayor a menor.
+    def getValueByCategory(self) -> list[tuple[str, float]]:
+        with self.db.connection() as connection:
+            rows = connection.execute(
+                "SELECT categoria, COALESCE(SUM(precio * cantidad), 0) AS valor "
+                "FROM inventario GROUP BY categoria ORDER BY valor DESC"
+            ).fetchall()
+        return [(row["categoria"], float(row["valor"])) for row in rows]
+
+    # Últimos movimientos registrados en la auditoría.
+    def listAudit(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.db.connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM auditoria ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [_translateRow(row, _auditFields) for row in rows]
+
+    def _buildFilters(
+        self,
+        search: str,
+        category: str | None,
+        onlyLowStock: bool,
+        stockStatus: str | None = None,
+        minPrice: float | None = None,
+        maxPrice: float | None = None,
+    ) -> tuple[str, list[Any]]:
+        # Arma la cláusula WHERE con parámetros (nunca concatena valores).
+        where: list[str] = []
+        params: list[Any] = []
+        search = (search or "").strip()
+        if search:
+            operator = "ILIKE" if self.db.backend == "postgres" else "LIKE"
+            term = f"%{search}%"
+            where.append(
+                f"(nombre {operator} ? OR categoria {operator} ? "
+                f"OR COALESCE(codigo_barras, '') {operator} ?)"
+            )
+            params.extend([term, term, term])
+        if category:
+            where.append("categoria = ?")
+            params.append(category)
+        if onlyLowStock:
+            where.append("cantidad <= stock_minimo")
+        elif stockStatus == "low":
+            # "Bajo" no incluye agotados: eso tiene su propio filtro.
+            where.append("cantidad > 0 AND cantidad <= stock_minimo")
+        elif stockStatus == "out":
+            where.append("cantidad = 0")
+        elif stockStatus == "ok":
+            where.append("cantidad > stock_minimo")
+        if minPrice is not None:
+            where.append("precio >= ?")
+            params.append(minPrice)
+        if maxPrice is not None:
+            where.append("precio <= ?")
+            params.append(maxPrice)
+        return ((" WHERE " + " AND ".join(where)) if where else ""), params
+
+    # --------------------------------------------------------- escritura
+    def create(self, product: Product, username: str) -> int:
+        # Inserta un producto y deja registro en la auditoría.
+        moment = nowStr()
+        values = (
+            product.name,
+            product.price,
+            product.quantity,
+            product.category,
+            product.minStock,
+            product.barcode,
+            moment,
+            moment,
+            username,
+            username,
+        )
+        with self.db.connection() as connection:
+            try:
+                if self.db.backend == "sqlite":
+                    # SQLite puede ser viejo y no soportar RETURNING.
+                    cursor = connection.execute(_INSERT_SQL, values)
+                    itemId = int(cursor.lastrowid)
+                else:
+                    cursor = connection.execute(_INSERT_RETURNING_SQL, values)
+                    itemId = int(cursor.fetchone()["item_id"])
+            except Exception as exc:
+                self._translateError(exc)
+            self._logAudit(
+                connection,
+                username,
+                "CREATE",
+                "inventory",
+                itemId,
+                f"{product.name} (qty {product.quantity})",
+            )
+            return itemId
+
+    def createMany(
+        self, products: Sequence[Product], username: str
+    ) -> tuple[int, list[tuple[int, str]]]:
+        # Inserta varios productos en una sola transacción.
+        #
+        #         Cada fila va dentro de un SAVEPOINT: si una falla (por ejemplo, por un
+        #         código de barras repetido) se revierte solo esa y se sigue con las
+        #         demás. Devuelve (insertados, [(posición, mensaje), ...]).
+        #
+        inserted = 0
+        errors: list[tuple[int, str]] = []
+        moment = nowStr()
+        with self.db.connection() as connection:
+            for position, product in enumerate(products, start=1):
+                values = (
+                    product.name,
+                    product.price,
+                    product.quantity,
+                    product.category,
+                    product.minStock,
+                    product.barcode,
+                    moment,
+                    moment,
+                    username,
+                    username,
+                )
+                connection.execute("SAVEPOINT fila")
+                try:
+                    if self.db.backend == "sqlite":
+                        cursor = connection.execute(_INSERT_SQL, values)
+                        itemId = int(cursor.lastrowid)
+                    else:
+                        cursor = connection.execute(_INSERT_RETURNING_SQL, values)
+                        itemId = int(cursor.fetchone()["item_id"])
+                    self._logAudit(
+                        connection,
+                        username,
+                        "CREATE",
+                        "inventory",
+                        itemId,
+                        f"{product.name} (qty {product.quantity})",
+                    )
+                    connection.execute("RELEASE fila")
+                    inserted += 1
+                except Exception as exc:
+                    # En PostgreSQL un error deja la transacción abortada;
+                    # volver al savepoint la deja utilizable otra vez.
+                    connection.execute("ROLLBACK TO fila")
+                    connection.execute("RELEASE fila")
+                    message = str(exc)
+                    lowered = message.lower()
+                    if "unique" in lowered or "duplicate" in lowered:
+                        message = tr("Ya existe un producto con ese código de barras.")
+                    errors.append((position, message))
+        return inserted, errors
+
+    # Modifica un producto existente y deja registro en la auditoría.
+    def update(self, itemId: int, product: Product, username: str) -> None:
+        with self.db.connection() as connection:
+            try:
+                cursor = connection.execute(
+                    "UPDATE inventario SET nombre = ?, precio = ?, cantidad = ?, "
+                    "categoria = ?, stock_minimo = ?, codigo_barras = ?, "
+                    "actualizado_en = ?, actualizado_por = ? WHERE item_id = ?",
+                    (
+                        product.name,
+                        product.price,
+                        product.quantity,
+                        product.category,
+                        product.minStock,
+                        product.barcode,
+                        nowStr(),
+                        username,
+                        itemId,
+                    ),
+                )
+            except Exception as exc:
+                self._translateError(exc)
+            if cursor.rowcount == 0:
+                raise NotFoundError(
+                    tr("El producto #{id} ya no existe.").format(id=itemId)
+                )
+            self._logAudit(
+                connection, username, "UPDATE", "inventory", itemId, product.name
+            )
+
+    # Elimina un producto y deja registro en la auditoría.
+    def delete(self, itemId: int, username: str) -> None:
+        with self.db.connection() as connection:
+            row = connection.execute(
+                "SELECT nombre FROM inventario WHERE item_id = ?", (itemId,)
+            ).fetchone()
+            cursor = connection.execute(
+                "DELETE FROM inventario WHERE item_id = ?", (itemId,)
+            )
+            if cursor.rowcount == 0:
+                raise NotFoundError(
+                    tr("El producto #{id} ya no existe.").format(id=itemId)
+                )
+            self._logAudit(
+                connection,
+                username,
+                "DELETE",
+                "inventory",
+                itemId,
+                row["nombre"] if row else "",
+            )
+
+    @staticmethod
+    def _logAudit(
+        connection,
+        username: str,
+        action: str,
+        entity: str,
+        entityId: int | None = None,
+        detail: str | None = None,
+    ) -> None:
+        # Guarda el cambio en la tabla de auditoría (misma transacción).
+        connection.execute(
+            "INSERT INTO auditoria (usuario, accion, entidad, entidad_id, detalle, fecha) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (username, action, entity, entityId, detail, nowStr()),
+        )
+
+    @staticmethod
+    def _translateError(exc: Exception) -> None:
+        # Convierte errores de unicidad de ambos motores en DuplicateError.
+        message = str(exc).lower()
+        if "unique" in message or "duplicate" in message:
+            raise DuplicateError(
+                tr("Ya existe un producto con ese código de barras.")
+            ) from exc
+        raise exc
