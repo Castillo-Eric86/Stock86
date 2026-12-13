@@ -19,6 +19,9 @@ config.ini
 # Configuración local del editor
 .vscode/
 
+# Guía interna de publicación (no se sube)
+RELEASING.md
+
 # Secretos y entorno
 .env
 .env.*
