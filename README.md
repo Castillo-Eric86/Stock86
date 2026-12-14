@@ -11,7 +11,7 @@ Funciona sola (SQLite) o en varias cajas conectadas a un servidor
 > funciona y está probada, pero si la vas a usar en serio, revisá el código y
 > hacé respaldos.
 
-Versión actual: **0.1.0**
+Versión actual: **0.2.0**
 
 ## Qué trae
 

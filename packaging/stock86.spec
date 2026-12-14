@@ -118,6 +118,6 @@ if sys.platform == "darwin":
         bundle_identifier="com.castilloeric86.stock86",
         info_plist={
             "NSHighResolutionCapable": True,
-            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleShortVersionString": "0.2.0",
         },
     )
