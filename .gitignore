@@ -1,7 +1,10 @@
+# Python
 __pycache__/
 *.py[cod]
 .venv/
 venv/
+.eggs/
+*.egg-info/
 
 # Base de datos y respaldos locales (contienen datos reales)
 data.db
@@ -11,6 +14,12 @@ data.db-shm
 *.sqlite
 *.sqlite3
 *.db-journal
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
 backups/
 
 # Configuración local (usa config.example.ini como plantilla)
@@ -25,6 +34,7 @@ RELEASING.md
 # Secretos y entorno
 .env
 .env.*
+.envrc
 *.log
 *.pem
 *.key
@@ -36,13 +46,21 @@ RELEASING.md
 build/
 dist/
 
-# Cachés de herramientas
+# Cachés y cobertura de herramientas
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.tox/
+.nox/
+.coverage
+htmlcov/
 
 # Editores y sistema
 .idea/
 *.swp
 *~
+*.bak
+*.tmp
 .DS_Store
+Thumbs.db
+desktop.ini

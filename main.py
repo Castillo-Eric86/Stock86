@@ -10,13 +10,14 @@ from inventory.auth import AuthService
 from inventory.config import Config
 from inventory.db import Database
 from inventory.i18n import setLanguage, tr
+from inventory.preferences import PreferencesService
 from inventory.repository import InventoryRepository
 from inventory.ui.app import InventoryWindow
 from inventory.ui.login import LoginDialog
 from inventory.ui.themes import applyTheme
 
 
-# Arranca la base, pide login y abre la ventana principal.
+# Arranca la base, pide login (o registro inicial) y abre la ventana principal.
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Stock86")
@@ -30,25 +31,19 @@ def main() -> int:
         db = Database(config)
         db.initialize()
         auth = AuthService(db)
-        adminPassword = auth.ensureInitialAdmin()
-
-        if adminPassword:
-            QMessageBox.information(
-                None,
-                tr("Primer inicio"),
-                tr(
-                    "Se creó el usuario administrador:\n\nUsuario: admin\n"
-                    "Contraseña: {password}\n\n"
-                    "Guardala ahora y cambiala en el botón Usuarios después de entrar."
-                ).format(password=adminPassword),
-            )
+        preferences = PreferencesService(db)
 
         login = LoginDialog(auth)
         if login.exec() != QDialog.DialogCode.Accepted or login.user is None:
             return 0
+        user = login.user
 
-        repository = InventoryRepository(db)
-        window = InventoryWindow(db, repository, auth, login.user, config)
+        # Cada usuario recupera su idioma y su tema guardados al iniciar sesión.
+        setLanguage(preferences.get(user.id, "language", config.language))
+        applyTheme(app, preferences.get(user.id, "theme", config.theme))
+
+        repository = InventoryRepository(db, user.id)
+        window = InventoryWindow(db, repository, auth, preferences, user, config)
         window.showMaximized()
     except Exception as exc:
         QMessageBox.critical(

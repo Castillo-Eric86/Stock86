@@ -73,12 +73,21 @@ class UsersDialog(QDialog):
         passwordButton = QPushButton(tr("Cambiar contraseña"))
         passwordButton.clicked.connect(lambda: self._changePassword())
         buttons.addWidget(passwordButton)
+        roleButton = QPushButton(tr("Cambiar rol"))
+        roleButton.clicked.connect(lambda: self._changeRole())
+        buttons.addWidget(roleButton)
         buttons.addStretch()
         closeButton = QPushButton(tr("Cerrar"))
         closeButton.clicked.connect(lambda: self.accept())
         buttons.addWidget(closeButton)
 
+        note = QLabel(
+            tr("Cada usuario tiene su propio inventario y sus preferencias.")
+        )
+        note.setWordWrap(True)
+
         layout = QVBoxLayout(self)
+        layout.addWidget(note)
         layout.addWidget(self.table)
         layout.addLayout(form)
         layout.addLayout(buttons)
@@ -159,3 +168,32 @@ class UsersDialog(QDialog):
             QMessageBox.critical(self, tr("No se pudo cambiar"), str(exc))
             return
         QMessageBox.information(self, tr("Listo"), tr("Contraseña actualizada."))
+
+    # Pide y guarda un nuevo rol para el usuario elegido.
+    def _changeRole(self) -> None:
+        user = self._selectedUser()
+        if user is None:
+            return
+        if user.id == self.currentUser.id:
+            QMessageBox.warning(
+                self, tr("No permitido"), tr("No puedes cambiar tu propio rol.")
+            )
+            return
+        roles = ["operador", "admin"]
+        role, accepted = QInputDialog.getItem(
+            self,
+            tr("Cambiar rol"),
+            tr("Nuevo rol para {user}:").format(user=user.username),
+            roles,
+            roles.index(user.role) if user.role in roles else 0,
+            False,
+        )
+        if not accepted or role == user.role:
+            return
+        try:
+            self.auth.changeRole(user.id, role)
+        except AuthError as exc:
+            QMessageBox.critical(self, tr("No se pudo cambiar"), str(exc))
+            return
+        QMessageBox.information(self, tr("Listo"), tr("Rol actualizado."))
+        self._reload()

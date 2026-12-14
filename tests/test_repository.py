@@ -21,7 +21,7 @@ class RepositoryTest(unittest.TestCase):
         )
         self.db = Database(config)
         self.db.initialize()
-        self.repository = InventoryRepository(self.db)
+        self.repository = InventoryRepository(self.db, 1)
 
     def _create(
         self, name: str = "Arroz", price: float = 1.5, quantity: int = 10, **extra
@@ -144,6 +144,23 @@ class RepositoryTest(unittest.TestCase):
         self.repository.delete(itemId, "tester")
         actions = [row["action"] for row in self.repository.listAudit()]
         self.assertEqual(actions, ["DELETE", "UPDATE", "CREATE"])
+
+    def testEachUserHasOwnInventory(self) -> None:
+        other = InventoryRepository(self.db, 2)
+        mine = self._create(name="Mío")
+        other.create(Product(name="Ajeno", price=1, quantity=1), "otro")
+
+        self.assertEqual(self.repository.listProducts().total, 1)
+        self.assertEqual(other.listProducts().total, 1)
+        self.assertEqual(self.repository.listProducts().rows[0]["name"], "Mío")
+        self.assertEqual(other.listProducts().rows[0]["name"], "Ajeno")
+
+        # Un usuario no puede leer ni modificar productos de otro.
+        self.assertIsNone(other.getById(mine))
+        with self.assertRaises(NotFoundError):
+            other.delete(mine, "otro")
+        self.assertEqual(self.repository.getStatistics()["products"], 1)
+        self.assertEqual(other.getStatistics()["products"], 1)
 
 
 if __name__ == "__main__":

@@ -1,13 +1,12 @@
-# Pruebas de autenticación y gestión de usuarios.
+# Pruebas de autenticación, registro y gestión de usuarios.
 
 from __future__ import annotations
 
-import os
 import tempfile
 import unittest
 from pathlib import Path
 
-from inventory.auth import AuthService, DuplicateUserError
+from inventory.auth import AuthError, AuthService, DuplicateUserError
 from inventory.config import Config
 from inventory.db import Database
 
@@ -23,30 +22,33 @@ class AuthTest(unittest.TestCase):
         self.db.initialize()
         self.auth = AuthService(self.db)
 
-    def testInitialAdmin(self) -> None:
-        password = self.auth.ensureInitialAdmin()
-        self.assertIsNotNone(password)
-        self.assertEqual(len(password), 16)
-        self.assertIsNone(self.auth.ensureInitialAdmin())
-        user = self.auth.authenticate("admin", password)
-        self.assertIsNotNone(user)
+    def testFirstAdminRegistration(self) -> None:
+        self.assertFalse(self.auth.hasUsers())
+        user = self.auth.registerFirstAdmin("jefa", "clave123")
         self.assertTrue(user.isAdmin)
+        self.assertTrue(self.auth.hasUsers())
+        self.assertIsNotNone(self.auth.authenticate("jefa", "clave123"))
 
-    def testInitialAdminPasswordFromEnv(self) -> None:
-        os.environ["INVENTORY_ADMIN_PASSWORD"] = "clave-fija-123"
-        self.addCleanup(os.environ.pop, "INVENTORY_ADMIN_PASSWORD", None)
-        self.assertEqual(self.auth.ensureInitialAdmin(), "clave-fija-123")
-        self.assertIsNotNone(self.auth.authenticate("admin", "clave-fija-123"))
+    def testFirstAdminOnlyOnce(self) -> None:
+        self.auth.registerFirstAdmin("jefa", "clave123")
+        with self.assertRaises(AuthError):
+            self.auth.registerFirstAdmin("otro", "clave123")
+
+    def testOpenRegistrationCreatesOperator(self) -> None:
+        user = self.auth.register("juan", "clave123")
+        self.assertFalse(user.isAdmin)
+        self.assertEqual(user.role, "operador")
+        self.assertIsNotNone(self.auth.authenticate("juan", "clave123"))
 
     def testWrongPassword(self) -> None:
-        password = self.auth.ensureInitialAdmin()
-        self.assertIsNone(self.auth.authenticate("admin", password + "x"))
+        self.auth.registerFirstAdmin("jefa", "clave123")
+        self.assertIsNone(self.auth.authenticate("jefa", "clave123x"))
 
     def testInactiveUser(self) -> None:
-        password = self.auth.ensureInitialAdmin()
+        self.auth.registerFirstAdmin("jefa", "clave123")
         admin = self.auth.listUsers()[0]
         self.auth.setActive(admin.id, False)
-        self.assertIsNone(self.auth.authenticate("admin", password))
+        self.assertIsNone(self.auth.authenticate("jefa", "clave123"))
 
     def testDuplicateUser(self) -> None:
         self.auth.createUser("juan", "clave123")
@@ -58,6 +60,15 @@ class AuthTest(unittest.TestCase):
         self.auth.changePassword("juan", "nueva456")
         self.assertIsNone(self.auth.authenticate("juan", "clave123"))
         self.assertIsNotNone(self.auth.authenticate("juan", "nueva456"))
+
+    def testChangeRole(self) -> None:
+        self.auth.registerFirstAdmin("jefa", "clave123")
+        user = self.auth.register("juan", "clave123")
+        self.auth.changeRole(user.id, "admin")
+        promoted = next(u for u in self.auth.listUsers() if u.id == user.id)
+        self.assertTrue(promoted.isAdmin)
+        with self.assertRaises(AuthError):
+            self.auth.changeRole(user.id, "inventado")
 
     def testShortPassword(self) -> None:
         with self.assertRaises(Exception):

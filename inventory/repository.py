@@ -12,8 +12,8 @@ from .models import Page, Product
 
 _INSERT_SQL = (
     "INSERT INTO inventario (nombre, precio, cantidad, categoria, stock_minimo, "
-    "codigo_barras, creado_en, actualizado_en, creado_por, actualizado_por) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "codigo_barras, creado_en, actualizado_en, creado_por, actualizado_por, "
+    "usuario_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 _INSERT_RETURNING_SQL = _INSERT_SQL + " RETURNING item_id"
 
@@ -77,9 +77,10 @@ class InventoryRepository:
         "updated": "actualizado_en",
     }
 
-    # Guarda la base que va a usar este repositorio.
-    def __init__(self, db: Database):
+    # Guarda la base y el usuario dueño de los datos que se consultan.
+    def __init__(self, db: Database, userId: int):
         self.db = db
+        self.userId = int(userId)
 
     # ---------------------------------------------------------- lectura
     def listProducts(
@@ -159,29 +160,33 @@ class InventoryRepository:
             for row in cursor:
                 yield _translateRow(row, _productFields)
 
-    # Devuelve un producto por id, o None si no existe.
+    # Devuelve un producto del usuario por id, o None si no existe.
     def getById(self, itemId: int) -> dict[str, Any] | None:
         with self.db.connection() as connection:
             row = connection.execute(
-                "SELECT * FROM inventario WHERE item_id = ?", (itemId,)
+                "SELECT * FROM inventario WHERE item_id = ? AND usuario_id = ?",
+                (itemId, self.userId),
             ).fetchone()
         return _translateRow(row, _productFields) if row is not None else None
 
-    # Categorías distintas que ya se usan en el inventario.
+    # Categorías distintas que ya se usan en el inventario del usuario.
     def listCategories(self) -> list[str]:
         with self.db.connection() as connection:
             rows = connection.execute(
                 "SELECT DISTINCT categoria FROM inventario "
-                "WHERE categoria <> '' ORDER BY categoria"
+                "WHERE usuario_id = ? AND categoria <> '' ORDER BY categoria",
+                (self.userId,),
             ).fetchall()
         return [row["categoria"] for row in rows]
 
-    # Totales de productos, unidades y valor del inventario.
+    # Totales de productos, unidades y valor del inventario del usuario.
     def getStatistics(self) -> dict[str, float]:
         with self.db.connection() as connection:
             row = connection.execute(
                 "SELECT COUNT(*) AS products, COALESCE(SUM(cantidad), 0) AS units, "
-                "COALESCE(SUM(precio * cantidad), 0) AS value FROM inventario"
+                "COALESCE(SUM(precio * cantidad), 0) AS value FROM inventario "
+                "WHERE usuario_id = ?",
+                (self.userId,),
             ).fetchone()
         return {
             "products": int(row["products"]),
@@ -194,15 +199,19 @@ class InventoryRepository:
         with self.db.connection() as connection:
             rows = connection.execute(
                 "SELECT categoria, COALESCE(SUM(precio * cantidad), 0) AS valor "
-                "FROM inventario GROUP BY categoria ORDER BY valor DESC"
+                "FROM inventario WHERE usuario_id = ? "
+                "GROUP BY categoria ORDER BY valor DESC",
+                (self.userId,),
             ).fetchall()
         return [(row["categoria"], float(row["valor"])) for row in rows]
 
-    # Últimos movimientos registrados en la auditoría.
+    # Últimos movimientos del usuario registrados en la auditoría.
     def listAudit(self, limit: int = 100) -> list[dict[str, Any]]:
         with self.db.connection() as connection:
             rows = connection.execute(
-                "SELECT * FROM auditoria ORDER BY id DESC LIMIT ?", (limit,)
+                "SELECT * FROM auditoria WHERE usuario_id = ? "
+                "ORDER BY id DESC LIMIT ?",
+                (self.userId, limit),
             ).fetchall()
         return [_translateRow(row, _auditFields) for row in rows]
 
@@ -216,8 +225,9 @@ class InventoryRepository:
         maxPrice: float | None = None,
     ) -> tuple[str, list[Any]]:
         # Arma la cláusula WHERE con parámetros (nunca concatena valores).
-        where: list[str] = []
-        params: list[Any] = []
+        # El filtro por dueño va siempre primero: cada usuario ve solo su tabla.
+        where: list[str] = ["usuario_id = ?"]
+        params: list[Any] = [self.userId]
         search = (search or "").strip()
         if search:
             operator = "ILIKE" if self.db.backend == "postgres" else "LIKE"
@@ -262,6 +272,7 @@ class InventoryRepository:
             moment,
             username,
             username,
+            self.userId,
         )
         with self.db.connection() as connection:
             try:
@@ -309,6 +320,7 @@ class InventoryRepository:
                     moment,
                     username,
                     username,
+                    self.userId,
                 )
                 connection.execute("SAVEPOINT fila")
                 try:
@@ -347,7 +359,8 @@ class InventoryRepository:
                 cursor = connection.execute(
                     "UPDATE inventario SET nombre = ?, precio = ?, cantidad = ?, "
                     "categoria = ?, stock_minimo = ?, codigo_barras = ?, "
-                    "actualizado_en = ?, actualizado_por = ? WHERE item_id = ?",
+                    "actualizado_en = ?, actualizado_por = ? "
+                    "WHERE item_id = ? AND usuario_id = ?",
                     (
                         product.name,
                         product.price,
@@ -358,6 +371,7 @@ class InventoryRepository:
                         nowStr(),
                         username,
                         itemId,
+                        self.userId,
                     ),
                 )
             except Exception as exc:
@@ -374,10 +388,12 @@ class InventoryRepository:
     def delete(self, itemId: int, username: str) -> None:
         with self.db.connection() as connection:
             row = connection.execute(
-                "SELECT nombre FROM inventario WHERE item_id = ?", (itemId,)
+                "SELECT nombre FROM inventario WHERE item_id = ? AND usuario_id = ?",
+                (itemId, self.userId),
             ).fetchone()
             cursor = connection.execute(
-                "DELETE FROM inventario WHERE item_id = ?", (itemId,)
+                "DELETE FROM inventario WHERE item_id = ? AND usuario_id = ?",
+                (itemId, self.userId),
             )
             if cursor.rowcount == 0:
                 raise NotFoundError(
@@ -392,8 +408,9 @@ class InventoryRepository:
                 row["nombre"] if row else "",
             )
 
-    @staticmethod
+    # Guarda el cambio en la tabla de auditoría (misma transacción).
     def _logAudit(
+        self,
         connection,
         username: str,
         action: str,
@@ -401,11 +418,10 @@ class InventoryRepository:
         entityId: int | None = None,
         detail: str | None = None,
     ) -> None:
-        # Guarda el cambio en la tabla de auditoría (misma transacción).
         connection.execute(
-            "INSERT INTO auditoria (usuario, accion, entidad, entidad_id, detalle, fecha) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (username, action, entity, entityId, detail, nowStr()),
+            "INSERT INTO auditoria (usuario, usuario_id, accion, entidad, "
+            "entidad_id, detalle, fecha) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (username, self.userId, action, entity, entityId, detail, nowStr()),
         )
 
     @staticmethod

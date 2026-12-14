@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
-import secrets
 
 from . import nowStr
 from .db import Database
@@ -16,15 +15,6 @@ from .models import User
 # adivinar por fuerza bruta. 200k es un valor razonable hoy en día.
 iterations = 200_000
 minPasswordLength = 4
-
-# Alfabeto sin caracteres ambiguos (0/O, 1/l/I) para dictar la clave inicial.
-_passwordAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
-
-
-# Genera una contraseña aleatoria y segura para el primer administrador.
-def _generatePassword(length: int = 16) -> str:
-    # Contraseña aleatoria criptográficamente segura para el primer admin.
-    return "".join(secrets.choice(_passwordAlphabet) for _ in range(length))
 
 
 class AuthError(Exception):
@@ -59,21 +49,39 @@ class AuthService:
         return cls._derive(password, salt), salt.hex()
 
     # ------------------------------------------------------------------
-    def ensureInitialAdmin(self) -> str | None:
-        # Crea el admin si no hay usuarios. Devuelve la contraseña generada.
-        #
-        #         La clave se genera al azar (o se toma de INVENTORY_ADMIN_PASSWORD para
-        #         instalaciones automatizadas) y se muestra una sola vez al arrancar.
-        #
+    # True si ya hay al menos una cuenta registrada.
+    def hasUsers(self) -> bool:
         with self.db.connection() as connection:
             total = connection.execute(
                 "SELECT COUNT(*) AS total FROM usuarios"
             ).fetchone()["total"]
-        if total:
-            return None
-        password = os.environ.get("INVENTORY_ADMIN_PASSWORD") or _generatePassword()
-        self.createUser("admin", password, "admin")
-        return password
+        return int(total) > 0
+
+    # Registra al primer usuario de la instalación como administrador.
+    #
+    # Solo funciona cuando la base no tiene ninguna cuenta: así nadie puede
+    # crearse un admin nuevo saltándose el registro inicial.
+    def registerFirstAdmin(self, username: str, password: str) -> User:
+        if self.hasUsers():
+            raise AuthError(
+                tr("Ya hay usuarios registrados. Inicia sesión o crea una cuenta.")
+            )
+        self.createUser(username, password, "admin")
+        user = self.authenticate(username.strip(), password)
+        if user is None:
+            raise AuthError(tr("No se pudo iniciar sesión con la cuenta nueva."))
+        return user
+
+    # Registro abierto desde el login: crea un operador.
+    #
+    # Un administrador puede cambiarle el rol después desde la gestión de
+    # usuarios.
+    def register(self, username: str, password: str) -> User:
+        self.createUser(username, password, "operador")
+        user = self.authenticate(username.strip(), password)
+        if user is None:
+            raise AuthError(tr("No se pudo iniciar sesión con la cuenta nueva."))
+        return user
 
     # Verifica usuario y contraseña; devuelve None si no coincide.
     def authenticate(self, username: str, password: str) -> User | None:
@@ -177,3 +185,15 @@ class AuthService:
                 "UPDATE usuarios SET activo = ? WHERE id = ?",
                 (1 if active else 0, userId),
             )
+
+    # Cambia el rol de una cuenta (admin u operador).
+    def changeRole(self, userId: int, role: str) -> None:
+        # Un rol desconocido rompería los permisos de la interfaz.
+        if role not in ("admin", "operador"):
+            raise AuthError(tr("Rol inválido (usa 'admin' u 'operador')."))
+        with self.db.connection() as connection:
+            cursor = connection.execute(
+                "UPDATE usuarios SET rol = ? WHERE id = ?", (role, userId)
+            )
+            if cursor.rowcount == 0:
+                raise AuthError(tr("El usuario indicado no existe."))

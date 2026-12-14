@@ -21,7 +21,7 @@ class CsvIoTest(unittest.TestCase):
         config = Config(backend="sqlite", sqlitePath=str(self.directory / "test.db"))
         self.db = Database(config)
         self.db.initialize()
-        self.repository = InventoryRepository(self.db)
+        self.repository = InventoryRepository(self.db, 1)
 
     def _create(self, name: str = "Arroz", price: float = 1.5, quantity: int = 10, **extra) -> int:
         return self.repository.create(

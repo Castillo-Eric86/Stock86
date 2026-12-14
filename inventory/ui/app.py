@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -35,8 +36,9 @@ from ..auth import AuthService
 from ..config import Config
 from ..csv_io import exportCsv, importCsv
 from ..db import Database
-from ..i18n import languages, setLanguage, tr
+from ..i18n import currentLanguage, languages, setLanguage, tr
 from ..models import Product, User
+from ..preferences import PreferencesService
 from ..repository import DuplicateError, InventoryRepository, NotFoundError
 from .product_dialog import ProductDialog
 from .summary_dialog import SummaryDialog
@@ -156,6 +158,7 @@ class InventoryWindow(QMainWindow):
         db: Database,
         repository: InventoryRepository,
         auth: AuthService,
+        preferences: PreferencesService,
         user: User,
         config: Config,
     ):
@@ -163,14 +166,22 @@ class InventoryWindow(QMainWindow):
         self.db = db
         self.repository = repository
         self.auth = auth
+        self.preferences = preferences
         self.user = user
         self.config = config
-        self.theme = getTheme(config.theme)
+        self.theme = getTheme(preferences.get(user.id, "theme", config.theme))
 
         self.page = 1
-        self.perPage = config.pageSize
-        self.sortBy = "id"
-        self.descending = True
+        self.perPage = int(preferences.get(user.id, "page_size", config.pageSize))
+        self.sortBy = preferences.get(user.id, "sort_by", "id")
+        self.descending = bool(preferences.get(user.id, "sort_descending", True))
+        defaultColumns = [column[0] for column in columns]
+        self.visibleColumns = (
+            list(preferences.get(user.id, "visible_columns", defaultColumns))
+            or defaultColumns
+        )
+        savedWidths = preferences.get(user.id, "column_widths", {})
+        self.columnWidths = savedWidths if isinstance(savedWidths, dict) else {}
         self.totalPages = 1
         # Cuando se cambia el idioma se recrea la ventana; esta bandera evita
         # que el cierre dispare la confirmación o un respaldo.
@@ -191,6 +202,9 @@ class InventoryWindow(QMainWindow):
 
         self._invalidateStatistics()
         self._loadCategories()
+        self._restoreFilters()
+        self._applyVisibleColumns()
+        self._applyColumnWidths()
         self._loadPage()
 
     # ------------------------------------------------------------- UI
@@ -313,6 +327,22 @@ class InventoryWindow(QMainWindow):
         clearButton = QPushButton(tr("Limpiar filtros"))
         clearButton.clicked.connect(lambda: self._clearFilters())
         filters.addWidget(clearButton)
+
+        # Menú para mostrar u ocultar columnas; cada usuario tiene su elección.
+        self.columnsButton = QPushButton(tr("Columnas"))
+        columnsMenu = QMenu(self.columnsButton)
+        self.columnActions = {}
+        for key, title, _width, _sort in columns:
+            action = columnsMenu.addAction(tr(title))
+            action.setCheckable(True)
+            action.setChecked(key in self.visibleColumns)
+            action.toggled.connect(
+                lambda checked, columnKey=key: self._toggleColumn(columnKey, checked)
+            )
+            self.columnActions[key] = action
+        self.columnsButton.setMenu(columnsMenu)
+        filters.addWidget(self.columnsButton)
+
         filters.addStretch()
         layout.addLayout(filters)
 
@@ -385,7 +415,7 @@ class InventoryWindow(QMainWindow):
         self.pageSizeSpin = QSpinBox()
         self.pageSizeSpin.setRange(10, 500)
         self.pageSizeSpin.setSingleStep(10)
-        self.pageSizeSpin.setValue(self.config.pageSize)
+        self.pageSizeSpin.setValue(self.perPage)
         # Se conecta después de fijar el valor para no disparar una recarga.
         self.pageSizeSpin.valueChanged.connect(
             lambda value: self._changePageSize(value)
@@ -399,7 +429,7 @@ class InventoryWindow(QMainWindow):
         self.languageCombo = QComboBox()
         for code, name in languages.items():
             self.languageCombo.addItem(name, code)
-        languageIndex = self.languageCombo.findData(self.config.language)
+        languageIndex = self.languageCombo.findData(currentLanguage())
         self.languageCombo.setCurrentIndex(languageIndex if languageIndex >= 0 else 0)
         self.languageCombo.activated.connect(
             lambda index: self._changeLanguage(index)
@@ -407,6 +437,11 @@ class InventoryWindow(QMainWindow):
         languageRow.addWidget(self.languageCombo)
         languageRow.addStretch()
         appearance.addLayout(languageRow)
+
+        # Tema, idioma, filas y columnas son propios de cada cuenta.
+        appearance.addWidget(
+            QLabel(tr("Estos ajustes se guardan en tu cuenta."))
+        )
         layout.addWidget(appearanceGroup)
 
         exitGroup = QGroupBox(tr("Salida"))
@@ -480,11 +515,10 @@ class InventoryWindow(QMainWindow):
             self._applyTheme(themeId)
 
     def _applyTheme(self, themeId: str) -> None:
-        # Aplica el tema a toda la app y lo guarda en config.ini.
+        # Aplica el tema a toda la app y lo guarda en la cuenta del usuario.
         self.theme = applyTheme(QApplication.instance(), themeId)
         self.model.setTheme(self.theme)
-        self.config.theme = self.theme.id
-        self._saveConfig()
+        self.preferences.set(self.user.id, "theme", self.theme.id)
         self._updateThemePreview()
         self.statusBar().showMessage(
             tr("Tema aplicado: {name}").format(name=tr(self.theme.name)), 3000
@@ -507,10 +541,9 @@ class InventoryWindow(QMainWindow):
     # Cambia el idioma y recrea la ventana para verlo al instante.
     def _changeLanguage(self, index: int) -> None:
         code = self.languageCombo.itemData(index)
-        if not code or code == self.config.language:
+        if not code or code == currentLanguage():
             return
-        self.config.language = code
-        self._saveConfig()
+        self.preferences.set(self.user.id, "language", code)
         setLanguage(code)
         self._restartWindow()
 
@@ -518,7 +551,12 @@ class InventoryWindow(QMainWindow):
         # Recrea la ventana para aplicar el idioma sin reiniciar la app.
         self._restarting = True
         window = InventoryWindow(
-            self.db, self.repository, self.auth, self.user, self.config
+            self.db,
+            self.repository,
+            self.auth,
+            self.preferences,
+            self.user,
+            self.config,
         )
         window.showMaximized()
         self.close()
@@ -536,10 +574,9 @@ class InventoryWindow(QMainWindow):
 
     # Actualiza cuántas filas se muestran por página.
     def _changePageSize(self, value: int) -> None:
-        self.config.pageSize = value
         self.perPage = value
         self.page = 1
-        self._saveConfig()
+        self.preferences.set(self.user.id, "page_size", value)
         self._loadPage()
 
     # Guarda si se debe confirmar al salir.
@@ -552,10 +589,94 @@ class InventoryWindow(QMainWindow):
         self.config.backupOnExit = active
         self._saveConfig()
 
+    # ------------------------------------------------------ preferencias
+    # Recupera los filtros de la última sesión del usuario.
+    def _restoreFilters(self) -> None:
+        self.searchInput.setText(self.preferences.get(self.user.id, "search", ""))
+        category = self.preferences.get(self.user.id, "category")
+        if category:
+            index = self.categoryCombo.findText(category)
+            if index >= 0:
+                self.categoryCombo.setCurrentIndex(index)
+        stockIndex = self.stockCombo.findData(
+            self.preferences.get(self.user.id, "stock_status")
+        )
+        self.stockCombo.setCurrentIndex(max(stockIndex, 0))
+        self.minPriceSpin.setValue(
+            float(self.preferences.get(self.user.id, "min_price") or 0)
+        )
+        self.maxPriceSpin.setValue(
+            float(self.preferences.get(self.user.id, "max_price") or 0)
+        )
+
+    # Guarda los filtros para la próxima sesión del usuario.
+    def _saveFilters(self) -> None:
+        category = (
+            None
+            if self.categoryCombo.currentIndex() == 0
+            else self.categoryCombo.currentText()
+        )
+        self.preferences.set(self.user.id, "search", self.searchInput.text())
+        self.preferences.set(self.user.id, "category", category)
+        self.preferences.set(
+            self.user.id, "stock_status", self.stockCombo.currentData()
+        )
+        self.preferences.set(self.user.id, "min_price", self._minPrice())
+        self.preferences.set(self.user.id, "max_price", self._maxPrice())
+
+    # Oculta las columnas que el usuario desactivó.
+    def _applyVisibleColumns(self) -> None:
+        for index, (key, _title, _width, _sort) in enumerate(columns):
+            self.table.setColumnHidden(index, key not in self.visibleColumns)
+
+    # Muestra u oculta una columna y guarda la elección del usuario.
+    def _toggleColumn(self, key: str, visible: bool) -> None:
+        visibleSet = set(self.visibleColumns)
+        if visible:
+            visibleSet.add(key)
+        else:
+            visibleSet.discard(key)
+        if not visibleSet:
+            QMessageBox.information(
+                self, tr("Columnas"), tr("Deja al menos una columna visible.")
+            )
+            action = self.columnActions[key]
+            action.blockSignals(True)
+            action.setChecked(True)
+            action.blockSignals(False)
+            return
+        self.visibleColumns = [
+            column[0] for column in columns if column[0] in visibleSet
+        ]
+        self._applyVisibleColumns()
+        self.preferences.set(
+            self.user.id, "visible_columns", self.visibleColumns
+        )
+
+    # Restaura los anchos guardados por el usuario.
+    def _applyColumnWidths(self) -> None:
+        for index, (key, _title, _width, _sort) in enumerate(columns):
+            width = self.columnWidths.get(key)
+            if width:
+                self.table.setColumnWidth(index, int(width))
+
+    # Guarda los anchos actuales de las columnas.
+    def _saveColumnWidths(self) -> None:
+        self.preferences.set(
+            self.user.id,
+            "column_widths",
+            {
+                key: self.table.columnWidth(index)
+                for index, (key, _title, _width, _sort) in enumerate(columns)
+            },
+        )
+
     # ------------------------------------------------------------ datos
     def _currentCategory(self) -> str | None:
-        text = self.categoryCombo.currentText()
-        return None if text in ("", tr("Todos")) else text
+        # La primera entrada del combo es "Todas": no filtra por categoría.
+        if self.categoryCombo.currentIndex() <= 0:
+            return None
+        return self.categoryCombo.currentText()
 
     # Precio mínimo del filtro, o None si no se usó.
     def _minPrice(self) -> float | None:
@@ -643,6 +764,7 @@ class InventoryWindow(QMainWindow):
     # Vuelve a la primera página y aplica los filtros.
     def _search(self) -> None:
         self.page = 1
+        self._saveFilters()
         self._loadPage()
 
     # Borra todos los filtros y recarga la tabla.
@@ -653,6 +775,7 @@ class InventoryWindow(QMainWindow):
         self.minPriceSpin.setValue(0)
         self.maxPriceSpin.setValue(0)
         self.page = 1
+        self._saveFilters()
         self._loadPage()
 
     # Ordena por la columna clicada (alterna la dirección).
@@ -663,6 +786,8 @@ class InventoryWindow(QMainWindow):
         else:
             self.sortBy = sortKey
             self.descending = False
+        self.preferences.set(self.user.id, "sort_by", self.sortBy)
+        self.preferences.set(self.user.id, "sort_descending", self.descending)
         self.page = 1
         self._loadPage()
 
@@ -862,6 +987,7 @@ class InventoryWindow(QMainWindow):
         # Confirma la salida (si está activado) y respalda antes de cerrar.
         if self._restarting:
             # Cierre por cambio de idioma: no molesta al usuario.
+            self._saveColumnWidths()
             event.accept()
             return
         if self.config.confirmExit:
@@ -874,6 +1000,7 @@ class InventoryWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
+        self._saveColumnWidths()
         if self.config.backupOnExit:
             try:
                 backupModule.createBackup(self.db, self.config)
