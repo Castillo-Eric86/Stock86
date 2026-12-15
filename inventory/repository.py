@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterator, Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from typing import Any, ClassVar
 
 from . import nowStr
-from .db import Database
+from .auth import AuthService
+from .db import Connection, Database
 from .i18n import tr
 from .models import Page, Product
-
 
 _INSERT_SQL = (
     "INSERT INTO inventario (nombre, precio, cantidad, categoria, stock_minimo, "
@@ -66,21 +68,31 @@ class InventoryRepository:
     # Consultas y escrituras del inventario sobre la base configurada.
 
     # Claves de orden que manda la interfaz -> columnas reales de la tabla.
-    sortColumns = {
+    sortColumns: ClassVar[dict[str, str]] = {
         "id": "item_id",
         "name": "nombre",
         "category": "categoria",
         "price": "precio",
         "quantity": "cantidad",
         "min_stock": "stock_minimo",
+        "status": "CASE WHEN cantidad = 0 THEN 0 WHEN cantidad <= stock_minimo THEN 1 ELSE 2 END",
         "barcode": "codigo_barras",
         "updated": "actualizado_en",
     }
 
     # Guarda la base y el usuario dueño de los datos que se consultan.
-    def __init__(self, db: Database, userId: int):
+    def __init__(self, db: Database, userId: int, session: AuthService | None = None):
         self.db = db
         self.userId = int(userId)
+        self.session = session
+
+    @contextmanager
+    def _connection(self) -> Iterator[Connection]:
+        """Valida la sesión vinculada al inventario antes de consultar o modificar sus datos."""
+        with self.db.connection() as connection:
+            if self.session is not None:
+                self.session.requireActive(connection, self.userId)
+            yield connection
 
     # ---------------------------------------------------------- lectura
     def listProducts(
@@ -107,13 +119,13 @@ class InventoryRepository:
         column = self.sortColumns.get(sortBy, "item_id")
         direction = "DESC" if descending else "ASC"
         offset = (page - 1) * perPage
-        with self.db.connection() as connection:
+        with self._connection() as connection:
             total = connection.execute(
                 f"SELECT COUNT(*) AS total FROM inventario{whereSql}", params
             ).fetchone()["total"]
             rows = connection.execute(
                 f"SELECT * FROM inventario{whereSql} "
-                f"ORDER BY {column} {direction} LIMIT ? OFFSET ?",
+                f"ORDER BY {column} {direction}, item_id DESC LIMIT ? OFFSET ?",
                 [*params, perPage, offset],
             ).fetchall()
         return Page(
@@ -153,7 +165,7 @@ class InventoryRepository:
         whereSql, params = self._buildFilters(
             search, category, False, stockStatus, minPrice, maxPrice
         )
-        with self.db.connection() as connection:
+        with self._connection() as connection:
             cursor = connection.execute(
                 f"SELECT * FROM inventario{whereSql} ORDER BY item_id DESC", params
             )
@@ -162,7 +174,7 @@ class InventoryRepository:
 
     # Devuelve un producto del usuario por id, o None si no existe.
     def getById(self, itemId: int) -> dict[str, Any] | None:
-        with self.db.connection() as connection:
+        with self._connection() as connection:
             row = connection.execute(
                 "SELECT * FROM inventario WHERE item_id = ? AND usuario_id = ?",
                 (itemId, self.userId),
@@ -171,7 +183,7 @@ class InventoryRepository:
 
     # Categorías distintas que ya se usan en el inventario del usuario.
     def listCategories(self) -> list[str]:
-        with self.db.connection() as connection:
+        with self._connection() as connection:
             rows = connection.execute(
                 "SELECT DISTINCT categoria FROM inventario "
                 "WHERE usuario_id = ? AND categoria <> '' ORDER BY categoria",
@@ -181,10 +193,12 @@ class InventoryRepository:
 
     # Totales de productos, unidades y valor del inventario del usuario.
     def getStatistics(self) -> dict[str, float]:
-        with self.db.connection() as connection:
+        with self._connection() as connection:
             row = connection.execute(
                 "SELECT COUNT(*) AS products, COALESCE(SUM(cantidad), 0) AS units, "
-                "COALESCE(SUM(precio * cantidad), 0) AS value FROM inventario "
+                "COALESCE(SUM(precio * cantidad), 0) AS value, "
+                "COUNT(CASE WHEN cantidad > 0 AND cantidad <= stock_minimo THEN 1 END) AS low, "
+                "COUNT(CASE WHEN cantidad = 0 THEN 1 END) AS depleted FROM inventario "
                 "WHERE usuario_id = ?",
                 (self.userId,),
             ).fetchone()
@@ -192,11 +206,13 @@ class InventoryRepository:
             "products": int(row["products"]),
             "units": int(row["units"]),
             "value": float(row["value"]),
+            "low": int(row["low"]),
+            "out": int(row["depleted"]),
         }
 
     # Valor total agrupado por categoría, de mayor a menor.
     def getValueByCategory(self) -> list[tuple[str, float]]:
-        with self.db.connection() as connection:
+        with self._connection() as connection:
             rows = connection.execute(
                 "SELECT categoria, COALESCE(SUM(precio * cantidad), 0) AS valor "
                 "FROM inventario WHERE usuario_id = ? "
@@ -207,7 +223,7 @@ class InventoryRepository:
 
     # Últimos movimientos del usuario registrados en la auditoría.
     def listAudit(self, limit: int = 100) -> list[dict[str, Any]]:
-        with self.db.connection() as connection:
+        with self._connection() as connection:
             rows = connection.execute(
                 "SELECT * FROM auditoria WHERE usuario_id = ? "
                 "ORDER BY id DESC LIMIT ?",
@@ -231,10 +247,11 @@ class InventoryRepository:
         search = (search or "").strip()
         if search:
             operator = "ILIKE" if self.db.backend == "postgres" else "LIKE"
-            term = f"%{search}%"
+            literal = search.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            term = f"%{literal}%"
             where.append(
-                f"(nombre {operator} ? OR categoria {operator} ? "
-                f"OR COALESCE(codigo_barras, '') {operator} ?)"
+                f"(nombre {operator} ? ESCAPE '!' OR categoria {operator} ? ESCAPE '!' "
+                f"OR COALESCE(codigo_barras, '') {operator} ? ESCAPE '!')"
             )
             params.extend([term, term, term])
         if category:
@@ -274,7 +291,7 @@ class InventoryRepository:
             username,
             self.userId,
         )
-        with self.db.connection() as connection:
+        with self._connection() as connection:
             try:
                 if self.db.backend == "sqlite":
                     # SQLite puede ser viejo y no soportar RETURNING.
@@ -307,7 +324,10 @@ class InventoryRepository:
         inserted = 0
         errors: list[tuple[int, str]] = []
         moment = nowStr()
-        with self.db.connection() as connection:
+        with self._connection() as connection:
+            # Sin BEGIN, SQLite confirma cada SAVEPOINT al liberarlo.
+            if self.db.backend == "sqlite":
+                connection.execute("BEGIN")
             for position, product in enumerate(products, start=1):
                 values = (
                     product.name,
@@ -345,16 +365,15 @@ class InventoryRepository:
                     # volver al savepoint la deja utilizable otra vez.
                     connection.execute("ROLLBACK TO fila")
                     connection.execute("RELEASE fila")
-                    message = str(exc)
-                    lowered = message.lower()
-                    if "unique" in lowered or "duplicate" in lowered:
-                        message = tr("Ya existe un producto con ese código de barras.")
-                    errors.append((position, message))
+                    try:
+                        self._translateError(exc)
+                    except DuplicateError as duplicate:
+                        errors.append((position, str(duplicate)))
         return inserted, errors
 
     # Modifica un producto existente y deja registro en la auditoría.
     def update(self, itemId: int, product: Product, username: str) -> None:
-        with self.db.connection() as connection:
+        with self._connection() as connection:
             try:
                 cursor = connection.execute(
                     "UPDATE inventario SET nombre = ?, precio = ?, cantidad = ?, "
@@ -386,7 +405,7 @@ class InventoryRepository:
 
     # Elimina un producto y deja registro en la auditoría.
     def delete(self, itemId: int, username: str) -> None:
-        with self.db.connection() as connection:
+        with self._connection() as connection:
             row = connection.execute(
                 "SELECT nombre FROM inventario WHERE item_id = ? AND usuario_id = ?",
                 (itemId, self.userId),
@@ -428,7 +447,7 @@ class InventoryRepository:
     def _translateError(exc: Exception) -> None:
         # Convierte errores de unicidad de ambos motores en DuplicateError.
         message = str(exc).lower()
-        if "unique" in message or "duplicate" in message:
+        if getattr(exc, "sqlstate", None) == "23505" or "unique" in message or "duplicate" in message:
             raise DuplicateError(
                 tr("Ya existe un producto con ese código de barras.")
             ) from exc

@@ -3,7 +3,7 @@
 from datetime import datetime
 
 # Autor: Castillo-Eric86
-__version__ = "0.2.0"
+__version__ = "0.3.1"
 
 
 def nowStr() -> str:

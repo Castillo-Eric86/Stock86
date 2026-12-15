@@ -33,6 +33,22 @@ class Theme:
     danger: str = "#d64545"
     dangerText: str = "#ffffff"
 
+    @property
+    def warning(self) -> str:
+        """Elige el color del stock bajo según el fondo del tema."""
+        return "#915600" if self.id.startswith("light") else "#ffca75"
+
+    @property
+    def empty(self) -> str:
+        """Elige el color que identifica los productos agotados."""
+        return "#aa2038" if self.id.startswith("light") else "#ff93a6"
+
+    @property
+    def available(self) -> str:
+        """Elige el color de los productos que superan el mínimo."""
+        return "#137254" if self.id.startswith("light") else "#75d9b3"
+
+
 
 themes: dict[str, Theme] = {
     theme.id: theme
@@ -40,16 +56,16 @@ themes: dict[str, Theme] = {
         Theme(
             id="light",
             name="Claro",
-            background="#f4f6fb",
+            background="#f3f6fa",
             surface="#ffffff",
-            surfaceAlt="#eef2fa",
+            surfaceAlt="#f7f9fc",
             text="#1f2937",
             textMuted="#5b6472",
             border="#c9d2e3",
-            accent="#3563e9",
-            accentHover="#2b52c4",
+            accent="#136e62",
+            accentHover="#12584f",
             accentText="#ffffff",
-            header="#e8edf7",
+            header="#eaf0f8",
             hover="#e0e8f9",
             lowStock="#ffe1e1",
             lowStockText="#8a1c1c",
@@ -91,19 +107,19 @@ themes: dict[str, Theme] = {
         Theme(
             id="dark",
             name="Oscuro",
-            background="#1e2430",
-            surface="#262e3d",
-            surfaceAlt="#2d3647",
-            text="#e6e9ef",
-            textMuted="#a8b3c4",
-            border="#3a465c",
-            accent="#7fa8f5",
-            accentHover="#93b8ff",
+            background="#101722",
+            surface="#182231",
+            surfaceAlt="#1c2839",
+            text="#ecf2fa",
+            textMuted="#a8b9cf",
+            border="#304055",
+            accent="#62dfc6",
+            accentHover="#91eddb",
             accentText="#0b1320",
-            header="#33405a",
-            hover="#3a465c",
-            lowStock="#5a2a2a",
-            lowStockText="#ffd7d7",
+            header="#243349",
+            hover="#304055",
+            lowStock="#542d3b",
+            lowStockText="#ffd0d9",
         ),
         Theme(
             id="dark-blue",
@@ -191,27 +207,53 @@ def buildStylesheet(theme: Theme) -> str:
         color: {theme.text};
         background: transparent;
     }}
+    QLabel#title, QLabel#brand {{
+        font-size: 20px;
+        font-weight: 700;
+    }}
+    QLabel#brand {{
+        padding-right: 18px;
+    }}
+    QFrame#metric {{
+        background-color: {theme.surface};
+        border: 1px solid {theme.border};
+        border-radius: 7px;
+    }}
+    QLabel#caption {{
+        color: {theme.textMuted};
+        font-weight: 500;
+    }}
+    QLabel#amount {{
+        font-size: 19px;
+        font-weight: 700;
+    }}
+    QLabel#amount[metric="value"] {{ color: {theme.accent}; }}
+    QLabel#amount[metric="low"] {{ color: {theme.warning}; }}
+    QLabel#amount[metric="out"] {{ color: {theme.empty}; }}
     QToolBar {{
         background-color: {theme.surface};
         border-bottom: 1px solid {theme.border};
         spacing: 6px;
-        padding: 6px;
+        padding: 9px 16px;
     }}
     QToolBar QToolButton {{
         color: {theme.text};
         background: transparent;
         border: 1px solid transparent;
-        border-radius: 2px;
-        padding: 5px 9px;
+        border-radius: 5px;
+        padding: 7px 10px;
     }}
     QToolBar QToolButton:hover {{
         background-color: {theme.hover};
         border-color: {theme.border};
     }}
-    QToolBar QToolButton:checked {{
+    QToolBar QToolButton#primary {{
         background-color: {theme.accent};
         color: {theme.accentText};
         border-color: {theme.accent};
+    }}
+    QToolBar QToolButton#primary:hover {{
+        background-color: {theme.accentHover};
     }}
     QTabWidget::pane {{
         border: 1px solid {theme.border};
@@ -226,15 +268,17 @@ def buildStylesheet(theme: Theme) -> str:
         margin-right: -1px;
     }}
     QTabBar::tab:selected {{
-        background: {theme.accent};
-        color: {theme.accentText};
+        background: {theme.background};
+        color: {theme.accent};
+        font-weight: 600;
+        border-bottom: 2px solid {theme.accent};
     }}
     QTabBar::tab:hover:!selected {{
         background: {theme.hover};
     }}
     QGroupBox {{
         border: 1px solid {theme.border};
-        border-radius: 2px;
+        border-radius: 5px;
         margin-top: 10px;
         padding: 10px 8px 8px 8px;
         color: {theme.text};
@@ -257,6 +301,7 @@ def buildStylesheet(theme: Theme) -> str:
         background-color: {theme.background};
         color: {theme.textMuted};
     }}
+    QMenuBar::item {{ padding: 5px 12px; }}
     QMenuBar {{
         background-color: {theme.surface};
         color: {theme.text};
@@ -283,14 +328,13 @@ def buildStylesheet(theme: Theme) -> str:
         selection-color: {theme.accentText};
     }}
     QTableView::item, QTableWidget::item {{
-        padding: 4px;
+        padding: 4px 8px;
     }}
     QHeaderView::section {{
         background-color: {theme.header};
         color: {theme.text};
-        padding: 6px;
+        padding: 8px;
         border: none;
-        border-right: 1px solid {theme.border};
         border-bottom: 1px solid {theme.border};
         font-weight: 600;
     }}
@@ -302,8 +346,8 @@ def buildStylesheet(theme: Theme) -> str:
         background-color: {theme.surface};
         color: {theme.text};
         border: 1px solid {theme.border};
-        border-radius: 2px;
-        padding: 4px 8px;
+        border-radius: 5px;
+        padding: 6px 8px;
         selection-background-color: {theme.accent};
         selection-color: {theme.accentText};
     }}
@@ -321,8 +365,8 @@ def buildStylesheet(theme: Theme) -> str:
         background-color: {theme.surface};
         color: {theme.text};
         border: 1px solid {theme.border};
-        border-radius: 2px;
-        padding: 6px 12px;
+        border-radius: 5px;
+        padding: 7px 12px;
     }}
     QPushButton:hover {{
         background-color: {theme.hover};
@@ -353,7 +397,7 @@ def buildStylesheet(theme: Theme) -> str:
         background-color: {theme.surface};
         color: {theme.text};
         border: 1px solid {theme.border};
-        padding: 4px;
+        padding: 4px 8px;
     }}
     QScrollBar:vertical {{
         background: {theme.background};

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSize, Qt
+import configparser
+import csv
+from html import escape
+
+from PySide6.QtCore import QAbstractTableModel, QSize, Qt
 from PySide6.QtGui import QAction, QBrush, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -23,16 +27,18 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
-    QTabWidget,
     QTableView,
+    QTabWidget,
     QToolBar,
     QVBoxLayout,
     QWidget,
 )
 
-from .. import __version__, backup as backupModule
-from ..auth import AuthService
+from .. import __version__
+from .. import backup as backupModule
+from ..auth import AuthError, AuthService
 from ..config import Config
 from ..csv_io import exportCsv, importCsv
 from ..db import Database
@@ -40,20 +46,23 @@ from ..i18n import currentLanguage, languages, setLanguage, tr
 from ..models import Product, User
 from ..preferences import PreferencesService
 from ..repository import DuplicateError, InventoryRepository, NotFoundError
+from .icons import icon
+from .overview import Overview, money
 from .product_dialog import ProductDialog
+from .recovery import QuestionDialog
 from .summary_dialog import SummaryDialog
-from .themes import themes, Theme, applyTheme, getTheme
+from .themes import Theme, applyTheme, getTheme, themes
 from .users_dialog import UsersDialog
-
 
 # (clave de fila, título, ancho, clave de orden en el repositorio)
 columns = (
     ("item_id", "ID", 60, "id"),
-    ("name", "Nombre", 260, "name"),
-    ("category", "Categoría", 140, "category"),
-    ("price", "Precio", 100, "price"),
-    ("quantity", "Cantidad", 90, "quantity"),
-    ("min_stock", "Stock mín.", 90, "min_stock"),
+    ("name", "Nombre", 228, "name"),
+    ("category", "Categoría", 130, "category"),
+    ("price", "Precio", 112, "price"),
+    ("quantity", "Cantidad", 96, "quantity"),
+    ("min_stock", "Stock mín.", 108, "min_stock"),
+    ("status", "Estado", 117, "status"),
     ("barcode", "Código de barras", 150, "barcode"),
     ("updated_at", "Actualizado", 150, "updated"),
 )
@@ -106,12 +115,12 @@ class InventoryModel(QAbstractTableModel):
         return int(self.rows[index]["item_id"])
 
     # Cantidad de filas que debe dibujar la vista.
-    def rowCount(self, parent=QModelIndex()) -> int:
-        return 0 if parent.isValid() else len(self.rows)
+    def rowCount(self, parent=None) -> int:
+        return 0 if parent is not None and parent.isValid() else len(self.rows)
 
     # Cantidad de columnas definidas.
-    def columnCount(self, parent=QModelIndex()) -> int:
-        return 0 if parent.isValid() else len(columns)
+    def columnCount(self, parent=None) -> int:
+        return 0 if parent is not None and parent.isValid() else len(columns)
 
     # Texto, colores y alineación que la vista pide para cada celda.
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
@@ -121,17 +130,23 @@ class InventoryModel(QAbstractTableModel):
         key = columns[index.column()][0]
         if role == Qt.ItemDataRole.DisplayRole:
             if key == "price":
-                return f"{row['price']:.2f}"
+                return money(row["price"])
             if key == "barcode":
                 return row["barcode"] or ""
+            if key == "status":
+                if not row["quantity"]:
+                    return "●  " + tr("Sin stock")
+                if row["quantity"] <= row["min_stock"]:
+                    return "●  " + tr("Stock bajo")
+                return "●  " + tr("Disponible")
             return str(row[key])
-        # Las filas con stock bajo se pintan con el color del tema y texto
-        # contrastado, para que se lean tanto en modo claro como oscuro.
-        if row["quantity"] <= row["min_stock"]:
-            if role == Qt.ItemDataRole.BackgroundRole:
-                return QBrush(QColor(self.theme.lowStock))
-            if role == Qt.ItemDataRole.ForegroundRole:
-                return QBrush(QColor(self.theme.lowStockText))
+        if key == "status" and role == Qt.ItemDataRole.ForegroundRole:
+            color = self.theme.available
+            if not row["quantity"]:
+                color = self.theme.empty
+            elif row["quantity"] <= row["min_stock"]:
+                color = self.theme.warning
+            return QBrush(QColor(color))
         if role == Qt.ItemDataRole.TextAlignmentRole:
             if key in ("item_id", "price", "quantity", "min_stock"):
                 return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -140,11 +155,13 @@ class InventoryModel(QAbstractTableModel):
 
     # Títulos de las columnas de la tabla.
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
+            return tr(columns[section][1])
         if (
             orientation == Qt.Orientation.Horizontal
-            and role == Qt.ItemDataRole.DisplayRole
+            and role == Qt.ItemDataRole.TextAlignmentRole
         ):
-            return tr(columns[section][1])
+            return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         return None
 
 
@@ -169,18 +186,22 @@ class InventoryWindow(QMainWindow):
         self.preferences = preferences
         self.user = user
         self.config = config
-        self.theme = getTheme(preferences.get(user.id, "theme", config.theme))
-
+        saved = preferences.all(user.id)
+        self.theme = getTheme(saved.get("theme", config.theme))
+        self.confirmExit = saved.get("confirm_exit", config.confirmExit)
         self.page = 1
-        self.perPage = int(preferences.get(user.id, "page_size", config.pageSize))
-        self.sortBy = preferences.get(user.id, "sort_by", "id")
-        self.descending = bool(preferences.get(user.id, "sort_descending", True))
+        pageSize = saved.get("page_size", config.pageSize)
+        self.perPage = max(10, min(500, pageSize)) if isinstance(pageSize, int) else 50
+        self.sortBy = saved.get("sort_by", "id")
+        self.descending = bool(saved.get("sort_descending", True))
         defaultColumns = [column[0] for column in columns]
-        self.visibleColumns = (
-            list(preferences.get(user.id, "visible_columns", defaultColumns))
-            or defaultColumns
-        )
-        savedWidths = preferences.get(user.id, "column_widths", {})
+        selected = saved.get("visible_columns", defaultColumns)
+        if not isinstance(selected, list):
+            selected = defaultColumns
+        self.visibleColumns = [
+            key for key in defaultColumns if key in selected
+        ] or defaultColumns
+        savedWidths = saved.get("column_widths", {})
         self.columnWidths = savedWidths if isinstance(savedWidths, dict) else {}
         self.totalPages = 1
         # Cuando se cambia el idioma se recrea la ventana; esta bandera evita
@@ -197,12 +218,14 @@ class InventoryWindow(QMainWindow):
         self._createToolbar()
         self._createCentral()
 
-        self.statusLabel = QLabel("")
+        self.statusLabel = QLabel()
+        self.statusLabel.setTextFormat(Qt.TextFormat.PlainText)
+        self.statusLabel.setObjectName("caption")
         self.statusBar().addWidget(self.statusLabel)
 
         self._invalidateStatistics()
         self._loadCategories()
-        self._restoreFilters()
+        self._restoreFilters(saved)
         self._applyVisibleColumns()
         self._applyColumnWidths()
         self._loadPage()
@@ -223,7 +246,7 @@ class InventoryWindow(QMainWindow):
 
         self.refreshAction = QAction(tr("Actualizar"), self)
         self.refreshAction.setShortcut("F5")
-        self.refreshAction.triggered.connect(lambda: self._loadPage())
+        self.refreshAction.triggered.connect(self._refresh)
 
         self.importAction = QAction(tr("Importar CSV…"), self)
         self.importAction.triggered.connect(lambda: self._importCsv())
@@ -251,8 +274,9 @@ class InventoryWindow(QMainWindow):
         filesMenu = menuStrip.addMenu(tr("Archivos"))
         filesMenu.addAction(self.importAction)
         filesMenu.addAction(self.exportAction)
-        filesMenu.addSeparator()
-        filesMenu.addAction(self.backupAction)
+        if self.user.isAdmin and self.db.backend == "sqlite":
+            filesMenu.addSeparator()
+            filesMenu.addAction(self.backupAction)
         filesMenu.addSeparator()
         filesMenu.addAction(self.exitAction)
 
@@ -265,9 +289,14 @@ class InventoryWindow(QMainWindow):
     def _createToolbar(self) -> None:
         toolbar = QToolBar("Stock86")
         toolbar.setMovable(False)
-        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        toolbar.setIconSize(QSize(18, 18))
         self.addToolBar(toolbar)
-        # Solo las acciones del día a día; el resto vive en los menús.
+        self.brandIcon = QLabel()
+        toolbar.addWidget(self.brandIcon)
+        title = QLabel("Stock86")
+        title.setObjectName("brand")
+        toolbar.addWidget(title)
         for action in (
             self.newAction,
             self.editAction,
@@ -275,6 +304,23 @@ class InventoryWindow(QMainWindow):
             self.refreshAction,
         ):
             toolbar.addAction(action)
+        toolbar.widgetForAction(self.newAction).setObjectName("primary")
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        toolbar.addWidget(spacer)
+        toolbar.addAction(self.summaryAction)
+        self._updateIcons()
+
+    def _updateIcons(self) -> None:
+        """Actualiza el ícono de la ventana y los de la barra con los colores del tema."""
+        logo = icon("box", self.theme.accent)
+        self.setWindowIcon(logo)
+        self.brandIcon.setPixmap(logo.pixmap(26, 26))
+        self.newAction.setIcon(icon("new", self.theme.accentText))
+        self.editAction.setIcon(icon("edit", self.theme.text))
+        self.deleteAction.setIcon(icon("delete", self.theme.text))
+        self.refreshAction.setIcon(icon("refresh", self.theme.text))
+        self.summaryAction.setIcon(icon("summary", self.theme.accent))
 
     # Pestañas principales: Inventario y Ajustes.
     def _createCentral(self) -> None:
@@ -288,20 +334,25 @@ class InventoryWindow(QMainWindow):
         widget = QWidget()
         layout = QVBoxLayout(widget)
 
+        layout.setContentsMargins(16, 14, 16, 8)
+        layout.setSpacing(12)
+        self.overview = Overview()
+        layout.addWidget(self.overview)
+
         filters = QHBoxLayout()
-        filters.addWidget(QLabel(tr("Buscar:")))
         self.searchInput = QLineEdit()
-        self.searchInput.setPlaceholderText(
-            tr("Nombre, categoría o código (Enter)")
-        )
-        self.searchInput.setMaximumWidth(240)
+        self.searchInput.setPlaceholderText(tr("Nombre, categoría o código (Enter)"))
+        self.searchInput.setToolTip(tr("Nombre, categoría o código (Enter)"))
         self.searchInput.setClearButtonEnabled(True)
         self.searchInput.returnPressed.connect(self._search)
-        filters.addWidget(self.searchInput)
+        filters.addWidget(self.searchInput, 1)
 
         filters.addWidget(QLabel(tr("Categoría:")))
         self.categoryCombo = QComboBox()
-        self.categoryCombo.setMinimumWidth(140)
+        self.categoryCombo.setMinimumWidth(128)
+        self.categoryCombo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
         self.categoryCombo.activated.connect(lambda _index: self._search())
         filters.addWidget(self.categoryCombo)
 
@@ -343,7 +394,6 @@ class InventoryWindow(QMainWindow):
         self.columnsButton.setMenu(columnsMenu)
         filters.addWidget(self.columnsButton)
 
-        filters.addStretch()
         layout.addLayout(filters)
 
         self.model = InventoryModel(self.theme, self)
@@ -353,8 +403,11 @@ class InventoryWindow(QMainWindow):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().setDefaultSectionSize(34)
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
+        header.setSectionsClickable(True)
         header.setSortIndicatorShown(True)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setStretchLastSection(True)
@@ -370,10 +423,10 @@ class InventoryWindow(QMainWindow):
         self.nextButton = QPushButton(tr("Siguiente ▶"))
         self.nextButton.clicked.connect(lambda: self._nextPage())
         self.pageLabel = QLabel("")
-        pagination.addWidget(self.previousButton)
         pagination.addWidget(self.pageLabel)
-        pagination.addWidget(self.nextButton)
         pagination.addStretch()
+        pagination.addWidget(self.previousButton)
+        pagination.addWidget(self.nextButton)
         layout.addLayout(pagination)
         return widget
 
@@ -417,9 +470,7 @@ class InventoryWindow(QMainWindow):
         self.pageSizeSpin.setSingleStep(10)
         self.pageSizeSpin.setValue(self.perPage)
         # Se conecta después de fijar el valor para no disparar una recarga.
-        self.pageSizeSpin.valueChanged.connect(
-            lambda value: self._changePageSize(value)
-        )
+        self.pageSizeSpin.valueChanged.connect(lambda value: self._changePageSize(value))
         pageRow.addWidget(self.pageSizeSpin)
         pageRow.addStretch()
         appearance.addLayout(pageRow)
@@ -431,23 +482,23 @@ class InventoryWindow(QMainWindow):
             self.languageCombo.addItem(name, code)
         languageIndex = self.languageCombo.findData(currentLanguage())
         self.languageCombo.setCurrentIndex(languageIndex if languageIndex >= 0 else 0)
-        self.languageCombo.activated.connect(
-            lambda index: self._changeLanguage(index)
-        )
+        self.languageCombo.activated.connect(lambda index: self._changeLanguage(index))
         languageRow.addWidget(self.languageCombo)
         languageRow.addStretch()
+        if self.db.backend == "sqlite":
+            questionButton = QPushButton(tr("Pregunta misteriosa"))
+            questionButton.clicked.connect(self._configureQuestion)
+            languageRow.addWidget(questionButton)
         appearance.addLayout(languageRow)
 
         # Tema, idioma, filas y columnas son propios de cada cuenta.
-        appearance.addWidget(
-            QLabel(tr("Estos ajustes se guardan en tu cuenta."))
-        )
+        appearance.addWidget(QLabel(tr("Estos ajustes se guardan en tu cuenta.")))
         layout.addWidget(appearanceGroup)
 
         exitGroup = QGroupBox(tr("Salida"))
         exitLayout = QVBoxLayout(exitGroup)
         self.confirmExitCheck = QCheckBox(tr("Pedir confirmación antes de salir"))
-        self.confirmExitCheck.setChecked(self.config.confirmExit)
+        self.confirmExitCheck.setChecked(self.confirmExit)
         self.confirmExitCheck.toggled.connect(
             lambda active: self._changeConfirmExit(active)
         )
@@ -458,6 +509,7 @@ class InventoryWindow(QMainWindow):
         self.backupExitCheck.toggled.connect(
             lambda active: self._changeBackupOnExit(active)
         )
+        self.backupExitCheck.setVisible(self.user.isAdmin and self.db.backend == "sqlite")
         exitLayout.addWidget(self.backupExitCheck)
 
         exitButton = QPushButton(tr("Salir de la aplicación"))
@@ -472,9 +524,7 @@ class InventoryWindow(QMainWindow):
         )
         layout.addWidget(
             QLabel(
-                tr(
-                    "Stock86 {version}  ·  Backend: {backend}  ·  Base: {database}"
-                ).format(
+                tr("Stock86 {version}  ·  Backend: {backend}  ·  Base: {database}").format(
                     version=__version__, backend=self.db.backend, database=database
                 )
             )
@@ -492,6 +542,12 @@ class InventoryWindow(QMainWindow):
 
         self._loadThemeList()
         return widget
+
+    def _configureQuestion(self) -> None:
+        """Abre la configuración de recuperación de la cuenta que inició sesión."""
+        dialog = QuestionDialog(self.auth, self.user, self)
+        dialog.exec()
+        dialog.deleteLater()
 
     # Carga los temas disponibles y deja seleccionado el actual.
     def _loadThemeList(self) -> None:
@@ -518,6 +574,7 @@ class InventoryWindow(QMainWindow):
         # Aplica el tema a toda la app y lo guarda en la cuenta del usuario.
         self.theme = applyTheme(QApplication.instance(), themeId)
         self.model.setTheme(self.theme)
+        self._updateIcons()
         self.preferences.set(self.user.id, "theme", self.theme.id)
         self._updateThemePreview()
         self.statusBar().showMessage(
@@ -549,7 +606,7 @@ class InventoryWindow(QMainWindow):
 
     def _restartWindow(self) -> None:
         # Recrea la ventana para aplicar el idioma sin reiniciar la app.
-        self._restarting = True
+        self._saveColumnWidths()
         window = InventoryWindow(
             self.db,
             self.repository,
@@ -558,19 +615,14 @@ class InventoryWindow(QMainWindow):
             self.user,
             self.config,
         )
-        window.showMaximized()
+        # Mantener viva la ventana nueva cuando retorna este método.
+        QApplication.instance().inventoryWindow = window
+        window.restoreGeometry(self.saveGeometry())
+        window.tabs.setCurrentIndex(self.tabs.currentIndex())
+        window.show()
+        self._restarting = True
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.close()
-
-    # Guarda config.ini y avisa si no se pudo.
-    def _saveConfig(self) -> None:
-        try:
-            self.config.save()
-        except OSError as exc:
-            QMessageBox.warning(
-                self,
-                tr("Configuración"),
-                tr("No se pudo guardar config.ini:\n{error}").format(error=exc),
-            )
 
     # Actualiza cuántas filas se muestran por página.
     def _changePageSize(self, value: int) -> None:
@@ -581,48 +633,53 @@ class InventoryWindow(QMainWindow):
 
     # Guarda si se debe confirmar al salir.
     def _changeConfirmExit(self, active: bool) -> None:
-        self.config.confirmExit = active
-        self._saveConfig()
+        self.confirmExit = active
+        self.preferences.set(self.user.id, "confirm_exit", active)
 
     # Guarda si se debe respaldar la base al salir.
     def _changeBackupOnExit(self, active: bool) -> None:
-        self.config.backupOnExit = active
-        self._saveConfig()
+        previous = self.config.backupOnExit
+        try:
+            self.auth.requireAdmin()
+            self.config.backupOnExit = active
+            self.config.save()
+        except (AuthError, OSError, ValueError, configparser.Error):
+            self.config.backupOnExit = previous
+            self.backupExitCheck.blockSignals(True)
+            self.backupExitCheck.setChecked(previous)
+            self.backupExitCheck.blockSignals(False)
+            QMessageBox.warning(
+                self,
+                tr("Configuración"),
+                tr("No se pudo guardar la configuración de respaldo."),
+            )
 
     # ------------------------------------------------------ preferencias
     # Recupera los filtros de la última sesión del usuario.
-    def _restoreFilters(self) -> None:
-        self.searchInput.setText(self.preferences.get(self.user.id, "search", ""))
-        category = self.preferences.get(self.user.id, "category")
+    def _restoreFilters(self, saved: dict) -> None:
+        self.searchInput.setText(saved.get("search", ""))
+        category = saved.get("category")
         if category:
             index = self.categoryCombo.findText(category)
             if index >= 0:
                 self.categoryCombo.setCurrentIndex(index)
-        stockIndex = self.stockCombo.findData(
-            self.preferences.get(self.user.id, "stock_status")
-        )
+        stockIndex = self.stockCombo.findData(saved.get("stock_status"))
         self.stockCombo.setCurrentIndex(max(stockIndex, 0))
-        self.minPriceSpin.setValue(
-            float(self.preferences.get(self.user.id, "min_price") or 0)
-        )
-        self.maxPriceSpin.setValue(
-            float(self.preferences.get(self.user.id, "max_price") or 0)
-        )
+        self.minPriceSpin.setValue(float(saved.get("min_price") or 0))
+        self.maxPriceSpin.setValue(float(saved.get("max_price") or 0))
 
     # Guarda los filtros para la próxima sesión del usuario.
     def _saveFilters(self) -> None:
-        category = (
-            None
-            if self.categoryCombo.currentIndex() == 0
-            else self.categoryCombo.currentText()
+        self.preferences.setMany(
+            self.user.id,
+            {
+                "search": self.searchInput.text(),
+                "category": self._currentCategory(),
+                "stock_status": self.stockCombo.currentData(),
+                "min_price": self._minPrice(),
+                "max_price": self._maxPrice(),
+            },
         )
-        self.preferences.set(self.user.id, "search", self.searchInput.text())
-        self.preferences.set(self.user.id, "category", category)
-        self.preferences.set(
-            self.user.id, "stock_status", self.stockCombo.currentData()
-        )
-        self.preferences.set(self.user.id, "min_price", self._minPrice())
-        self.preferences.set(self.user.id, "max_price", self._maxPrice())
 
     # Oculta las columnas que el usuario desactivó.
     def _applyVisibleColumns(self) -> None:
@@ -645,13 +702,9 @@ class InventoryWindow(QMainWindow):
             action.setChecked(True)
             action.blockSignals(False)
             return
-        self.visibleColumns = [
-            column[0] for column in columns if column[0] in visibleSet
-        ]
+        self.visibleColumns = [column[0] for column in columns if column[0] in visibleSet]
         self._applyVisibleColumns()
-        self.preferences.set(
-            self.user.id, "visible_columns", self.visibleColumns
-        )
+        self.preferences.set(self.user.id, "visible_columns", self.visibleColumns)
 
     # Restaura los anchos guardados por el usuario.
     def _applyColumnWidths(self) -> None:
@@ -709,6 +762,12 @@ class InventoryWindow(QMainWindow):
         # Marca los totales como viejos después de crear, editar o borrar.
         self._statsCache = None
 
+    def _refresh(self) -> None:
+        """Vuelve a consultar los totales, las categorías y la página de productos."""
+        self._invalidateStatistics()
+        self._loadCategories()
+        self._loadPage()
+
     # Trae la página actual de productos y actualiza la tabla.
     def _loadPage(self) -> None:
         data = self.repository.listProducts(
@@ -746,19 +805,10 @@ class InventoryWindow(QMainWindow):
             else Qt.SortOrder.AscendingOrder,
         )
 
-        stats = self._statistics()
+        self.overview.refresh(self._statistics())
         self.statusLabel.setText(
-            tr(
-                "Usuario: {user} ({role})   ·   Backend: {backend}   ·   "
-                "Productos: {products}   ·   Unidades: {units}   ·   Valor total: ${value}"
-            ).format(
-                user=self.user.username,
-                role=self.user.role,
-                backend=self.db.backend,
-                products=stats["products"],
-                units=stats["units"],
-                value=f"{stats['value']:,.2f}",
-            )
+            f"   {self.user.username} ({self.user.role})    ·    "
+            + ("SQLite" if self.db.backend == "sqlite" else "PostgreSQL")
         )
 
     # Vuelve a la primera página y aplica los filtros.
@@ -786,8 +836,13 @@ class InventoryWindow(QMainWindow):
         else:
             self.sortBy = sortKey
             self.descending = False
-        self.preferences.set(self.user.id, "sort_by", self.sortBy)
-        self.preferences.set(self.user.id, "sort_descending", self.descending)
+        self.preferences.setMany(
+            self.user.id,
+            {
+                "sort_by": self.sortBy,
+                "sort_descending": self.descending,
+            },
+        )
         self.page = 1
         self._loadPage()
 
@@ -815,9 +870,7 @@ class InventoryWindow(QMainWindow):
 
     # --------------------------------------------------------- acciones
     def _newProduct(self) -> None:
-        dialog = ProductDialog(
-            categories=self.repository.listCategories(), parent=self
-        )
+        dialog = ProductDialog(categories=self.repository.listCategories(), parent=self)
         if dialog.exec() != QDialog.DialogCode.Accepted or dialog.result is None:
             return
         try:
@@ -825,9 +878,7 @@ class InventoryWindow(QMainWindow):
         except DuplicateError as exc:
             QMessageBox.critical(self, tr("Código duplicado"), str(exc))
             return
-        self._invalidateStatistics()
-        self._loadCategories()
-        self._loadPage()
+        self._refresh()
 
     # Abre el formulario de edición del producto seleccionado.
     def _editProduct(self) -> None:
@@ -860,9 +911,7 @@ class InventoryWindow(QMainWindow):
             self.repository.update(itemId, dialog.result, self.user.username)
         except (DuplicateError, NotFoundError) as exc:
             QMessageBox.critical(self, tr("No se pudo actualizar"), str(exc))
-        self._invalidateStatistics()
-        self._loadCategories()
-        self._loadPage()
+        self._refresh()
 
     # Pide confirmación y elimina el producto seleccionado.
     def _deleteProduct(self) -> None:
@@ -874,7 +923,9 @@ class InventoryWindow(QMainWindow):
         answer = QMessageBox.question(
             self,
             tr("Eliminar"),
-            tr("¿Eliminar el producto {name}?").format(name=repr(row["name"])),
+            "<p>"
+            + tr("¿Eliminar el producto {name}?").format(name=escape(repr(row["name"])))
+            + "</p>",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if answer != QMessageBox.StandardButton.Yes:
@@ -883,8 +934,7 @@ class InventoryWindow(QMainWindow):
             self.repository.delete(itemId, self.user.username)
         except NotFoundError as exc:
             QMessageBox.warning(self, tr("No encontrado"), str(exc))
-        self._invalidateStatistics()
-        self._loadPage()
+        self._refresh()
 
     # Exporta el inventario filtrado a un CSV (con advertencia previa).
     def _exportCsv(self) -> None:
@@ -901,25 +951,33 @@ class InventoryWindow(QMainWindow):
         ):
             return
         path, _filter = QFileDialog.getSaveFileName(
-            self, tr("Exportar inventario"), "stock86.csv", "CSV (*.csv);;Todos (*)"
+            self, tr("Exportar inventario"), "stock86.csv", "CSV (*.csv)"
         )
         if not path:
             return
-        total = exportCsv(
-            self.repository,
-            path,
-            search=self.searchInput.text(),
-            category=self._currentCategory(),
-            stockStatus=self.stockCombo.currentData(),
-            minPrice=self._minPrice(),
-            maxPrice=self._maxPrice(),
-        )
+        try:
+            total = exportCsv(
+                self.repository,
+                path,
+                search=self.searchInput.text(),
+                category=self._currentCategory(),
+                stockStatus=self.stockCombo.currentData(),
+                minPrice=self._minPrice(),
+                maxPrice=self._maxPrice(),
+            )
+        except (ValueError, OSError, csv.Error):
+            QMessageBox.warning(
+                self,
+                tr("Exportar inventario"),
+                tr(
+                    "No se pudo guardar el CSV. Revisa la extensión .csv y los permisos de la carpeta."
+                ),
+            )
+            return
         QMessageBox.information(
             self,
             tr("Exportado"),
-            tr("Se exportaron {count} productos a:\n{path}").format(
-                count=total, path=path
-            ),
+            tr("Se exportaron {count} productos.").format(count=total),
         )
 
     # Importa un CSV de productos (con advertencia previa).
@@ -942,7 +1000,20 @@ class InventoryWindow(QMainWindow):
         )
         if not path:
             return
-        imported, errors = importCsv(self.repository, path, self.user.username)
+        try:
+            imported, errors = importCsv(self.repository, path, self.user.username)
+        except (OSError, UnicodeError, csv.Error):
+            QMessageBox.warning(
+                self,
+                tr("Importar productos"),
+                tr(
+                    "No se pudo leer el CSV. Revisa los permisos, el formato y la codificación UTF-8."
+                ),
+            )
+            return
+        except ValueError as exc:
+            QMessageBox.warning(self, tr("Importar productos"), str(exc))
+            return
         summary = tr("Importados: {count}").format(count=imported)
         if errors:
             summary += (
@@ -952,13 +1023,19 @@ class InventoryWindow(QMainWindow):
                 + "\n".join(errors[:10])
             )
         QMessageBox.information(self, tr("Importación terminada"), summary)
-        self._invalidateStatistics()
-        self._loadCategories()
-        self._loadPage()
+        self._refresh()
 
     # Copia la base a la carpeta de respaldos.
     def _createBackup(self) -> None:
-        target = backupModule.createBackup(self.db, self.config)
+        try:
+            self.auth.requireAdmin()
+            target = backupModule.createBackup(self.db, self.config)
+        except AuthError as exc:
+            QMessageBox.warning(self, tr("No permitido"), str(exc))
+            return
+        except Exception:
+            self._backupFailed()
+            return
         if target is None:
             QMessageBox.information(
                 self,
@@ -972,8 +1049,22 @@ class InventoryWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 tr("Respaldo"),
-                tr("Respaldo creado:\n{path}").format(path=target),
+                "<p>"
+                + tr("Respaldo creado:\n{path}")
+                .format(path=escape(str(target)))
+                .replace("\n", "<br>")
+                + "</p>",
             )
+
+    def _backupFailed(self) -> None:
+        """Avisa que falló la copia y sugiere qué revisar en la carpeta de respaldos."""
+        QMessageBox.warning(
+            self,
+            tr("Respaldo"),
+            tr(
+                "No se pudo crear el respaldo. Revisa el espacio y los permisos de la carpeta."
+            ),
+        )
 
     # Abre el resumen con gráfico y productos de stock bajo.
     def _showSummary(self) -> None:
@@ -981,16 +1072,18 @@ class InventoryWindow(QMainWindow):
 
     # Abre la gestión de usuarios (solo administradores).
     def _manageUsers(self) -> None:
-        UsersDialog(self.auth, self.user, parent=self).exec()
+        try:
+            UsersDialog(self.auth, self.user, parent=self).exec()
+        except AuthError as exc:
+            QMessageBox.warning(self, tr("No permitido"), str(exc))
 
     def closeEvent(self, event) -> None:
         # Confirma la salida (si está activado) y respalda antes de cerrar.
         if self._restarting:
-            # Cierre por cambio de idioma: no molesta al usuario.
-            self._saveColumnWidths()
+            # Cierre por cambio de idioma.
             event.accept()
             return
-        if self.config.confirmExit:
+        if self.confirmExit:
             answer = QMessageBox.question(
                 self,
                 tr("Salir"),
@@ -1000,11 +1093,15 @@ class InventoryWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
-        self._saveColumnWidths()
-        if self.config.backupOnExit:
+        try:
+            self._saveColumnWidths()
+        except Exception:
+            QMessageBox.warning(
+                self, tr("Ajustes"), tr("No se pudo guardar el ancho de las columnas.")
+            )
+        if self.config.backupOnExit and self.db.backend == "sqlite":
             try:
                 backupModule.createBackup(self.db, self.config)
             except Exception:
-                # Un respaldo fallido no debe impedir cerrar la aplicación.
-                pass
+                self._backupFailed()
         event.accept()

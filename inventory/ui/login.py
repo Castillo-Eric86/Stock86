@@ -1,145 +1,102 @@
-# Diálogo de inicio de sesión y registro inicial del administrador.
+"""Ingreso a Stock86 y registro del primer administrador."""
 
-from __future__ import annotations
+from PySide6.QtWidgets import QDialog, QLineEdit, QMessageBox, QPushButton
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QDialog,
-    QFormLayout,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QMessageBox,
-    QPushButton,
-    QVBoxLayout,
-)
-
-from ..auth import AuthError, AuthService, DuplicateUserError
+from ..auth import AuthError, AuthService
 from ..i18n import tr
 from ..models import User
+from .account_form import AccountDialog, secretInput
+from .recovery import RecoveryDialog
 from .register import RegisterDialog
 
 
-# Pide usuario y contraseña antes de abrir la ventana principal.
-class LoginDialog(QDialog):
-    # Pide usuario y contraseña, o registra al primer administrador.
+class LoginDialog(AccountDialog):
+    """Presenta el registro inicial o el ingreso habitual según la base elegida."""
 
-    # Arma el formulario según haya cuentas o sea el primer inicio.
     def __init__(self, auth: AuthService, parent=None):
-        super().__init__(parent)
-        self.auth = auth
+        """Separa los campos del registro de los que se usan para iniciar sesión."""
+        first = not auth.hasUsers()
+        note = (
+            tr("Creá la cuenta de administrador para empezar.")
+            if first
+            else tr("Iniciar sesión")
+        )
+        if first and auth.db.backend == "sqlite":
+            note += " " + tr(
+                "La pregunta es opcional y permite recuperar el acceso en esta PC."
+            )
+        action = tr("Crear administrador") if first else tr("Entrar")
+        super().__init__(auth, "Stock86", note, action, parent)
+        self.setWindowTitle(f"{action} - Stock86")
+        self.firstRun = first
         self.user: User | None = None
-        # Sin cuentas todavía: se registra el primer administrador.
-        self.firstRun = not auth.hasUsers()
-        self.setWindowTitle(
-            f"{tr('Crear administrador') if self.firstRun else tr('Iniciar sesión')}"
-            " - Stock86"
-        )
-        self.setModal(True)
-        self.setMinimumWidth(380)
-
-        title = QLabel("Stock86")
-        title.setStyleSheet("font-size: 22px; font-weight: 700;")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        subtitle = QLabel(
-            tr("Crea la cuenta de administrador para empezar.")
-            if self.firstRun
-            else tr("Inventario del almacén")
-        )
-        subtitle.setWordWrap(True)
-        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        self.usernameInput = QLineEdit()
-        self.usernameInput.setPlaceholderText(tr("Usuario"))
-        self.passwordInput = QLineEdit()
-        self.passwordInput.setPlaceholderText(tr("Contraseña"))
-        self.passwordInput.setEchoMode(QLineEdit.EchoMode.Password)
-
-        form = QFormLayout()
-        form.addRow(tr("Usuario"), self.usernameInput)
-        form.addRow(tr("Contraseña"), self.passwordInput)
-
-        self.confirmInput: QLineEdit | None = None
-        if self.firstRun:
-            self.confirmInput = QLineEdit()
-            self.confirmInput.setPlaceholderText(tr("Repetir contraseña"))
-            self.confirmInput.setEchoMode(QLineEdit.EchoMode.Password)
-            form.addRow(tr("Repetir contraseña"), self.confirmInput)
-
-        self.loginButton = QPushButton(
-            tr("Crear administrador") if self.firstRun else tr("Entrar")
-        )
-        self.loginButton.setObjectName("primary")
-        self.loginButton.setDefault(True)
-        self.loginButton.clicked.connect(lambda: self._tryLogin())
-        cancelButton = QPushButton(tr("Cancelar"))
-        cancelButton.clicked.connect(lambda: self.reject())
-
-        buttons = QHBoxLayout()
-        buttons.addStretch()
-        buttons.addWidget(cancelButton)
-        if not self.firstRun:
-            registerButton = QPushButton(tr("Crear cuenta"))
-            registerButton.clicked.connect(lambda: self._openRegister())
-            buttons.addWidget(registerButton)
-        buttons.addWidget(self.loginButton)
-
-        layout = QVBoxLayout(self)
-        layout.addWidget(title)
-        layout.addWidget(subtitle)
-        layout.addSpacing(10)
-        layout.addLayout(form)
-        layout.addSpacing(10)
-        layout.addLayout(buttons)
-
-        self.passwordInput.returnPressed.connect(lambda: self._tryLogin())
-        if self.confirmInput is not None:
-            self.confirmInput.returnPressed.connect(lambda: self._tryLogin())
+        if first:
+            self.addRegistration()
+        else:
+            self.usernameInput = QLineEdit()
+            self.passwordInput = secretInput()
+            self.form.addRow(tr("Usuario"), self.usernameInput)
+            self.form.addRow(tr("Contraseña"), self.passwordInput)
+            if auth.db.backend == "sqlite":
+                recover = QPushButton(tr("Olvidé mi contraseña"))
+                recover.clicked.connect(self._openRecovery)
+                self.buttons.insertWidget(0, recover)
+            if auth.db.config.allowRegistration:
+                register = QPushButton(tr("Crear cuenta"))
+                register.clicked.connect(self._openRegister)
+                self.buttons.insertWidget(0, register)
+        self.submit.clicked.connect(self._tryLogin)
         self.usernameInput.setFocus()
 
-    # Valida los campos y autentica (o registra al primer admin).
     def _tryLogin(self) -> None:
-        username = self.usernameInput.text().strip()
-        password = self.passwordInput.text()
-        if not username or not password:
-            QMessageBox.warning(
-                self, tr("Faltan datos"), tr("Escribe tu usuario y contraseña.")
-            )
-            return
-
+        """Valida el registro inicial o comprueba la contraseña de una cuenta existente."""
         if self.firstRun:
-            if self.confirmInput is None or password != self.confirmInput.text():
-                QMessageBox.warning(
-                    self, tr("Faltan datos"), tr("Las contraseñas no coinciden.")
-                )
-                if self.confirmInput is not None:
-                    self.confirmInput.clear()
-                    self.confirmInput.setFocus()
-                return
             try:
-                self.user = self.auth.registerFirstAdmin(username, password)
-            except (AuthError, DuplicateUserError) as exc:
-                QMessageBox.critical(self, tr("No se pudo crear"), str(exc))
+                username, password, recovery = self.registrationData()
+                self.user = self.auth.registerFirstAdmin(
+                    username, password, recovery=recovery
+                )
+            except AuthError as exc:
+                QMessageBox.warning(self, tr("No se pudo crear la cuenta"), str(exc))
                 return
-            self.accept()
-            return
-
-        authenticated = self.auth.authenticate(username, password)
-        if authenticated is None:
-            QMessageBox.critical(
-                self,
-                tr("Acceso denegado"),
-                tr("Usuario o contraseña incorrectos, o la cuenta está desactivada."),
-            )
-            self.passwordInput.clear()
-            self.passwordInput.setFocus()
-            return
-        self.user = authenticated
+        else:
+            username = self.usernameInput.text().strip()
+            password = self.passwordInput.text()
+            if not username or not password:
+                QMessageBox.warning(
+                    self, tr("Faltan datos"), tr("Escribí tu usuario y contraseña.")
+                )
+                return
+            self.user = self.auth.authenticate(username, password)
+            if self.user is None:
+                QMessageBox.critical(
+                    self,
+                    tr("Acceso denegado"),
+                    tr("Usuario o contraseña incorrectos, o la cuenta está desactivada."),
+                )
+                self.passwordInput.clear()
+                self.passwordInput.setFocus()
+                return
+        self.passwordInput.clear()
+        if self.firstRun:
+            self.confirmInput.clear()
+            if self.auth.db.backend == "sqlite":
+                self.answerInput.clear()
         self.accept()
 
-    # Abre el registro de una cuenta nueva y entra directo si se creó.
     def _openRegister(self) -> None:
+        """Abre el registro opcional e inicia sesión con la cuenta creada."""
         dialog = RegisterDialog(self.auth, parent=self)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.user is not None:
             self.user = dialog.user
             self.accept()
+        dialog.deleteLater()
+
+    def _openRecovery(self) -> None:
+        """Vuelve al ingreso con el usuario elegido y la contraseña en blanco."""
+        self.passwordInput.clear()
+        dialog = RecoveryDialog(self.auth, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.usernameInput.setText(dialog.userCombo.currentText())
+            self.passwordInput.setFocus()
+        dialog.deleteLater()

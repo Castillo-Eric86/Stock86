@@ -78,6 +78,7 @@ _unused_plugins = ("tls", "networkinformation", "generic", "iconengines")
 
 
 def _keep(entry) -> bool:
+    """Filtra las traducciones y los complementos de Qt que el ejecutable no usa."""
     target = entry[1].replace("\\", "/").lower()
     if "translations/" in target or target.endswith("translations"):
         return False
@@ -118,6 +119,6 @@ if sys.platform == "darwin":
         bundle_identifier="com.castilloeric86.stock86",
         info_plist={
             "NSHighResolutionCapable": True,
-            "CFBundleShortVersionString": "0.2.0",
+            "CFBundleShortVersionString": "0.3.1",
         },
     )

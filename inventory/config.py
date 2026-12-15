@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import configparser
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from .files import atomicWriter
 from .i18n import tr
 
 
@@ -15,7 +16,7 @@ class Config:
     # Preferencias de la aplicación.
     #
     #     Los valores por defecto permiten arrancar sin config.ini: SQLite local,
-    #     tema claro y respaldo al salir.
+    #     tema oscuro y respaldo al salir.
     #
 
     backend: str = "sqlite"
@@ -24,7 +25,9 @@ class Config:
     pgPort: int = 5432
     pgDatabase: str = "inventario"
     pgUser: str = "inventario"
-    pgPassword: str = ""
+    pgPassword: str = field(default="", repr=False)
+    pgSslMode: str | None = None
+    allowRegistration: bool = False
     backupDir: str = "backups"
     backupKeep: int = 10
     pageSize: int = 50
@@ -34,15 +37,16 @@ class Config:
     backupOnExit: bool = True
 
     @classmethod
-    def load(cls, path: str | Path = "config.ini") -> "Config":
+    def load(cls, path: str | Path = "config.ini") -> Config:
         # Lee config.ini si existe; si no, devuelve los valores por defecto.
         cfg = cls()
         path = Path(path)
         if not path.exists():
             return cfg
 
-        parser = configparser.ConfigParser()
-        parser.read(path, encoding="utf-8")
+        parser = configparser.ConfigParser(interpolation=None)
+        with path.open(encoding="utf-8") as file:
+            parser.read_file(file)
 
         if parser.has_section("database"):
             section = parser["database"]
@@ -53,6 +57,12 @@ class Config:
             cfg.pgDatabase = section.get("pg_dbname", cfg.pgDatabase)
             cfg.pgUser = section.get("pg_user", cfg.pgUser)
             cfg.pgPassword = section.get("pg_password", cfg.pgPassword)
+            cfg.pgSslMode = section.get("pg_sslmode") or None
+
+        if parser.has_section("security"):
+            cfg.allowRegistration = parser.getboolean(
+                "security", "allow_registration", fallback=False
+            )
 
         if parser.has_section("respaldo"):
             section = parser["respaldo"]
@@ -84,9 +94,10 @@ class Config:
     def save(self, path: str | Path = "config.ini") -> None:
         # Guarda las preferencias de la interfaz sin tocar el resto.
         path = Path(path)
-        parser = configparser.ConfigParser()
+        parser = configparser.ConfigParser(interpolation=None)
         if path.exists():
-            parser.read(path, encoding="utf-8")
+            with path.open(encoding="utf-8") as file:
+                parser.read_file(file)
         if not parser.has_section("ui"):
             parser.add_section("ui")
 
@@ -100,5 +111,5 @@ class Config:
         parser["ui"]["language"] = self.language
         parser["ui"]["confirm_exit"] = "true" if self.confirmExit else "false"
         parser["ui"]["backup_on_exit"] = "true" if self.backupOnExit else "false"
-        with open(path, "w", encoding="utf-8") as file:
+        with atomicWriter(path.resolve(), encoding="utf-8") as file:
             parser.write(file)

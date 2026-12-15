@@ -1,105 +1,49 @@
-# Diálogo para crear una cuenta nueva desde el inicio de sesión.
+"""Registro de operadores y alta de cuentas a cargo de un administrador."""
 
-from __future__ import annotations
+from PySide6.QtWidgets import QComboBox, QMessageBox
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QDialog,
-    QFormLayout,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QMessageBox,
-    QPushButton,
-    QVBoxLayout,
-)
-
-from ..auth import AuthError, AuthService, DuplicateUserError
+from ..auth import AuthError, AuthService
 from ..i18n import tr
 from ..models import User
+from .account_form import AccountDialog
 
 
-# Pide usuario y contraseña para registrarse como operador.
-class RegisterDialog(QDialog):
-    # Pide usuario y contraseña para registrarse como operador.
+class RegisterDialog(AccountDialog):
+    """Comparte las validaciones entre el registro abierto y la gestión de cuentas."""
 
-    # Arma el formulario de registro.
-    def __init__(self, auth: AuthService, parent=None):
-        super().__init__(parent)
-        self.auth = auth
-        self.user: User | None = None
-        self.setWindowTitle(f"{tr('Crear cuenta')} - Stock86")
-        self.setModal(True)
-        self.setMinimumWidth(380)
-
-        title = QLabel(tr("Crear cuenta"))
-        title.setStyleSheet("font-size: 20px; font-weight: 700;")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        subtitle = QLabel(
-            tr(
-                "Las cuentas nuevas entran como operador; un administrador "
-                "puede cambiar el rol después."
-            )
+    def __init__(self, auth: AuthService, parent=None, *, managed: bool = False):
+        """Permite elegir el rol solo en el formulario de administración."""
+        note = (
+            tr("Elegí el rol de la cuenta nueva.")
+            if managed
+            else tr("La cuenta nueva tendrá el rol de operador.")
         )
-        subtitle.setWordWrap(True)
-        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        self.usernameInput = QLineEdit()
-        self.usernameInput.setPlaceholderText(tr("Usuario"))
-        self.passwordInput = QLineEdit()
-        self.passwordInput.setPlaceholderText(tr("Contraseña"))
-        self.passwordInput.setEchoMode(QLineEdit.EchoMode.Password)
-        self.confirmInput = QLineEdit()
-        self.confirmInput.setPlaceholderText(tr("Repetir contraseña"))
-        self.confirmInput.setEchoMode(QLineEdit.EchoMode.Password)
-
-        form = QFormLayout()
-        form.addRow(tr("Usuario"), self.usernameInput)
-        form.addRow(tr("Contraseña"), self.passwordInput)
-        form.addRow(tr("Repetir contraseña"), self.confirmInput)
-
-        self.createButton = QPushButton(tr("Crear cuenta"))
-        self.createButton.setObjectName("primary")
-        self.createButton.setDefault(True)
-        self.createButton.clicked.connect(lambda: self._register())
-        cancelButton = QPushButton(tr("Cancelar"))
-        cancelButton.clicked.connect(lambda: self.reject())
-
-        buttons = QHBoxLayout()
-        buttons.addStretch()
-        buttons.addWidget(cancelButton)
-        buttons.addWidget(self.createButton)
-
-        layout = QVBoxLayout(self)
-        layout.addWidget(title)
-        layout.addWidget(subtitle)
-        layout.addSpacing(10)
-        layout.addLayout(form)
-        layout.addSpacing(10)
-        layout.addLayout(buttons)
-
-        self.confirmInput.returnPressed.connect(lambda: self._register())
+        if auth.db.backend == "sqlite":
+            note += " " + tr(
+                "La pregunta es opcional y permite recuperar el acceso en esta PC."
+            )
+        super().__init__(auth, tr("Crear cuenta"), note, tr("Crear cuenta"), parent)
+        self.user: User | None = None
+        self.addRegistration()
+        self.roleCombo = None
+        if managed:
+            self.roleCombo = QComboBox()
+            self.roleCombo.addItems(["operador", "admin"])
+            self.form.addRow(tr("Rol"), self.roleCombo)
+        self.submit.clicked.connect(self._register)
         self.usernameInput.setFocus()
 
-    # Valida los datos y crea la cuenta.
     def _register(self) -> None:
-        username = self.usernameInput.text().strip()
-        password = self.passwordInput.text()
-        if not username or not password:
-            QMessageBox.warning(
-                self, tr("Faltan datos"), tr("Escribe tu usuario y contraseña.")
-            )
-            return
-        if password != self.confirmInput.text():
-            QMessageBox.warning(
-                self, tr("Faltan datos"), tr("Las contraseñas no coinciden.")
-            )
-            self.confirmInput.clear()
-            self.confirmInput.setFocus()
-            return
+        """Crea la cuenta y conserva la sesión actual si el alta es administrativa."""
         try:
-            self.user = self.auth.register(username, password)
-        except (AuthError, DuplicateUserError) as exc:
-            QMessageBox.critical(self, tr("No se pudo crear la cuenta"), str(exc))
+            username, password, recovery = self.registrationData()
+            if self.roleCombo is None:
+                self.user = self.auth.register(username, password, recovery=recovery)
+            else:
+                self.auth.createUser(
+                    username, password, self.roleCombo.currentText(), recovery=recovery
+                )
+        except AuthError as exc:
+            QMessageBox.warning(self, tr("No se pudo crear la cuenta"), str(exc))
             return
         self.accept()

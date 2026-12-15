@@ -15,10 +15,31 @@ jobs:
   pruebas:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: stock86_test
+          POSTGRES_PASSWORD: stock86-ci
+        ports:
+          - "127.0.0.1:55432:5432"
+        options: >-
+          --health-cmd "pg_isready -U postgres -d stock86_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+      - name: Instalar dependencias
+        run: python -m pip install -r requirements.txt
       - name: Ejecutar pruebas
+        env:
+          STOCK86_TEST_PG: stock86_test
+          PGHOST: 127.0.0.1
+          PGPORT: "55432"
+          PGUSER: postgres
+          PGPASSWORD: stock86-ci
+          QT_QPA_PLATFORM: offscreen
         run: python -m unittest discover -v

@@ -6,24 +6,40 @@ venv/
 .eggs/
 *.egg-info/
 
-# Base de datos y respaldos locales (contienen datos reales)
-data.db
-data.db-wal
-data.db-shm
-*.db
-*.sqlite
-*.sqlite3
-*.db-journal
-*.db-wal
-*.db-shm
-*.sqlite-wal
-*.sqlite-shm
-*.sqlite3-wal
-*.sqlite3-shm
-backups/
+# Bases SQLite, archivos auxiliares y copias con otra extensión
+*.[dD][bB]
+*.[dD][bB]-*
+*.[dD][bB].*
+*.[sS][qQ][lL][iI][tT][eE]
+*.[sS][qQ][lL][iI][tT][eE]-*
+*.[sS][qQ][lL][iI][tT][eE].*
+*.[sS][qQ][lL][iI][tT][eE]3
+*.[sS][qQ][lL][iI][tT][eE]3-*
+*.[sS][qQ][lL][iI][tT][eE]3.*
+*.tmp-journal
+*.tmp-wal
+*.tmp-shm
 
-# Configuración local (usa config.example.ini como plantilla)
-config.ini
+# Respaldos locales y volcados de PostgreSQL
+backups/
+respaldos/
+*.dump
+*.dump.gz
+*.backup
+*.backup.gz
+*.sql.gz
+*.sql.zip
+# Los scripts SQL en subcarpetas como migrations/ se pueden versionar.
+/*.[sS][qQ][lL]
+
+# Configuración privada de Stock86 y PostgreSQL. Se publica config.example.ini.
+[cC][oO][nN][fF][iI][gG].[iI][nN][iI]
+config.ini.*
+config.local.ini
+.pgpass
+pgpass.conf
+.pg_service.conf
+pg_service.conf
 
 # Configuración local del editor
 .vscode/
@@ -36,16 +52,26 @@ SECURITY.md
 .env
 .env.*
 .envrc
+.aws/
+.codex/
 *.log
 *.pem
 *.key
+*.p12
+*.pfx
 
 # Exportaciones
-*.csv
+*.[cC][sS][vV]
+*.[cC][sS][vV].gz
+*.[cC][sS][vV].zip
 
 # Artefactos de compilación
 build/
 dist/
+/Stock86-*.zip
+/Stock86-*.tar.gz
+/Stock86.exe
+/Stock86-Legacy.exe
 
 # Cachés y cobertura de herramientas
 .pytest_cache/
@@ -54,6 +80,7 @@ dist/
 .tox/
 .nox/
 .coverage
+.coverage.*
 htmlcov/
 
 # Editores y sistema

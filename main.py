@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
 import sys
 
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
-from inventory.auth import AuthService
+from inventory.auth import AuthService, SessionExpired
 from inventory.config import Config
 from inventory.db import Database
 from inventory.i18n import setLanguage, tr
@@ -17,11 +18,27 @@ from inventory.ui.login import LoginDialog
 from inventory.ui.themes import applyTheme
 
 
+def _handleUiError(errorType, error, traceback):
+    # Qt envía aquí las excepciones de los botones y los atajos.
+    if isinstance(error, SessionExpired):
+        QMessageBox.warning(None, tr("Acceso denegado"), str(error))
+        QApplication.exit(1)
+    elif isinstance(error, sqlite3.Error) or errorType.__module__.startswith("psycopg"):
+        QMessageBox.critical(
+            None,
+            tr("Error"),
+            tr("No se pudo completar la operación. Revisa la conexión a la base de datos."),
+        )
+    else:
+        sys.__excepthook__(errorType, error, traceback)
+
+
 # Arranca la base, pide login (o registro inicial) y abre la ventana principal.
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Stock86")
     app.setStyle("Fusion")
+    sys.excepthook = _handleUiError
 
     try:
         config = Config.load()
@@ -42,14 +59,16 @@ def main() -> int:
         setLanguage(preferences.get(user.id, "language", config.language))
         applyTheme(app, preferences.get(user.id, "theme", config.theme))
 
-        repository = InventoryRepository(db, user.id)
+        repository = InventoryRepository(db, user.id, auth)
         window = InventoryWindow(db, repository, auth, preferences, user, config)
         window.showMaximized()
     except Exception as exc:
         QMessageBox.critical(
             None,
             tr("Error"),
-            tr("No se pudo iniciar la aplicación:\n{error}").format(error=exc),
+            tr(
+                "No se pudo iniciar Stock86. Revisa config.ini y el acceso a la base de datos. ({error})"
+            ).format(error=type(exc).__name__),
         )
         return 1
 

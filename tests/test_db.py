@@ -10,7 +10,7 @@ from pathlib import Path
 from inventory.config import Config
 from inventory.db import Database
 from inventory.models import Product
-from inventory.repository import InventoryRepository
+from inventory.repository import DuplicateError, InventoryRepository
 
 # Esquema de la versión anterior al multiusuario: sin usuario_id y con el
 # código de barras único en toda la tabla.
@@ -58,7 +58,10 @@ VALUES ('admin', 'CREATE', 'inventory', 1, 'Arroz', '2024-01-01 10:00:00');
 
 
 class MigrationTest(unittest.TestCase):
+    """Comprueba la actualización de bases anteriores al modo multiusuario."""
+
     def setUp(self) -> None:
+        """Crea una base temporal con el esquema de la versión anterior."""
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.path = Path(self._tmp.name) / "old.db"
@@ -69,6 +72,7 @@ class MigrationTest(unittest.TestCase):
         self.db = Database(Config(backend="sqlite", sqlitePath=str(self.path)))
 
     def testLegacyRowsGetAnOwner(self) -> None:
+        """Verifica la asignación de productos y movimientos a su cuenta."""
         self.db.initialize()
         repository = InventoryRepository(self.db, 1)
         page = repository.listProducts()
@@ -78,6 +82,7 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(len(repository.listAudit()), 1)
 
     def testBarcodeIsUniquePerUserAfterMigration(self) -> None:
+        """Comprueba que el código de barras sea único dentro de cada inventario."""
         self.db.initialize()
         first = InventoryRepository(self.db, 1)
         second = InventoryRepository(self.db, 2)
@@ -89,13 +94,14 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(first.listProducts().total, 1)
         self.assertEqual(second.listProducts().total, 1)
         # Y dentro del mismo usuario sigue sin permitirse repetirlo.
-        with self.assertRaises(Exception):
+        with self.assertRaises(DuplicateError):
             first.create(
                 Product(name="Repetido", price=1, quantity=1, barcode="123456"),
                 "admin",
             )
 
     def testInitializeIsIdempotent(self) -> None:
+        """Confirma que inicializar dos veces la base conserve los datos."""
         self.db.initialize()
         self.db.initialize()
         self.assertEqual(InventoryRepository(self.db, 1).listProducts().total, 1)

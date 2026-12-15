@@ -21,8 +21,7 @@ class PreferencesService:
     def get(self, userId: int, key: str, default: Any = None) -> Any:
         with self.db.connection() as connection:
             row = connection.execute(
-                "SELECT valor FROM preferencias_usuario "
-                "WHERE usuario_id = ? AND clave = ?",
+                "SELECT valor FROM preferencias_usuario WHERE usuario_id = ? AND clave = ?",
                 (userId, key),
             ).fetchone()
         if row is None:
@@ -34,19 +33,20 @@ class PreferencesService:
 
     # Guarda (o actualiza) una preferencia del usuario.
     def set(self, userId: int, key: str, value: Any) -> None:
-        stored = json.dumps(value, ensure_ascii=False)
+        self.setMany(userId, {key: value})
+
+    def setMany(self, userId: int, values: dict[str, Any]) -> None:
+        """Guarda varios ajustes de una cuenta en una sola operación."""
         with self.db.connection() as connection:
-            cursor = connection.execute(
-                "UPDATE preferencias_usuario SET valor = ? "
-                "WHERE usuario_id = ? AND clave = ?",
-                (stored, userId, key),
+            connection.executemany(
+                "INSERT INTO preferencias_usuario (usuario_id, clave, valor) "
+                "VALUES (?, ?, ?) ON CONFLICT (usuario_id, clave) "
+                "DO UPDATE SET valor = excluded.valor",
+                [
+                    (userId, key, json.dumps(value, ensure_ascii=False))
+                    for key, value in values.items()
+                ],
             )
-            if cursor.rowcount == 0:
-                connection.execute(
-                    "INSERT INTO preferencias_usuario (usuario_id, clave, valor) "
-                    "VALUES (?, ?, ?)",
-                    (userId, key, stored),
-                )
 
     # Devuelve todas las preferencias del usuario como diccionario.
     def all(self, userId: int) -> dict[str, Any]:

@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
+    QLabel,
     QLineEdit,
     QMessageBox,
     QSpinBox,
@@ -32,9 +33,7 @@ class ProductDialog(QDialog):
         super().__init__(parent)
         self.product = product
         self.result: Product | None = None
-        self.setWindowTitle(
-            tr("Editar producto") if product else tr("Nuevo producto")
-        )
+        self.setWindowTitle(tr("Editar producto") if product else tr("Nuevo producto"))
         self.setModal(True)
         self.setMinimumWidth(420)
 
@@ -46,6 +45,7 @@ class ProductDialog(QDialog):
 
         self.priceSpin = QDoubleSpinBox()
         self.priceSpin.setDecimals(2)
+        self.priceSpin.setGroupSeparatorShown(True)
         self.priceSpin.setMaximum(1_000_000_000)
         self.priceSpin.setPrefix("$ ")
         if product:
@@ -63,6 +63,8 @@ class ProductDialog(QDialog):
         self.barcodeInput = QLineEdit((product.barcode or "") if product else "")
 
         form = QFormLayout()
+        form.setVerticalSpacing(10)
+        form.setHorizontalSpacing(20)
         form.addRow(tr("Nombre *"), self.nameInput)
         form.addRow(tr("Categoría"), self.categoryCombo)
         form.addRow(tr("Precio *"), self.priceSpin)
@@ -71,12 +73,18 @@ class ProductDialog(QDialog):
         form.addRow(tr("Código de barras"), self.barcodeInput)
 
         buttons = QDialogButtonBox()
-        buttons.addButton(tr("Guardar"), QDialogButtonBox.ButtonRole.AcceptRole)
+        save = buttons.addButton(tr("Guardar"), QDialogButtonBox.ButtonRole.AcceptRole)
+        save.setObjectName("primary")
         buttons.addButton(tr("Cancelar"), QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 20)
+        layout.setSpacing(16)
+        title = QLabel(self.windowTitle())
+        title.setObjectName("title")
+        layout.addWidget(title)
         layout.addLayout(form)
         layout.addWidget(buttons)
         self.nameInput.setFocus()

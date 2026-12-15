@@ -1,8 +1,11 @@
-# Respaldos automáticos de la base SQLite.
+"""Respaldos automáticos de la base SQLite."""
 
 from __future__ import annotations
 
+import re
 import sqlite3
+import tempfile
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -11,38 +14,47 @@ from .db import Database
 
 
 def createBackup(db: Database, config: Config) -> Path | None:
-    # Copia la base SQLite a backups/. Devuelve None si no aplica.
-    #
-    #     Se usa la API de backup de SQLite (no una copia de archivo) porque
-    #     contempla correctamente el modo WAL y las escrituras concurrentes.
-    #
+    """Copia la base SQLite, incluidas las operaciones pendientes del registro WAL."""
     if db.backend != "sqlite":
         return None
     source = Path(config.sqlitePath)
-    if not source.exists():
-        return None
+    if not source.is_file():
+        raise FileNotFoundError(source)
 
-    targetDir = Path(config.backupDir)
-    targetDir.mkdir(parents=True, exist_ok=True)
-    target = targetDir / f"{source.stem}-{datetime.now():%Y%m%d-%H%M%S}.db"
-
-    sourceConnection = sqlite3.connect(source)
-    targetConnection = sqlite3.connect(target)
+    directory = Path(config.backupDir)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    # Cada copia tiene un nombre exclusivo y solo se publica al terminar.
+    with tempfile.NamedTemporaryFile(
+        dir=directory, prefix=f"{source.stem}-{stamp}-", suffix=".tmp", delete=False
+    ) as file:
+        partial = Path(file.name)
+    target = partial.with_suffix(".db")
     try:
-        with targetConnection:
-            sourceConnection.backup(targetConnection)
+        with closing(
+            sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)
+        ) as src:
+            with closing(sqlite3.connect(partial)) as dst:
+                src.backup(dst)
+        partial.replace(target)
     finally:
-        targetConnection.close()
-        sourceConnection.close()
+        partial.unlink(missing_ok=True)
 
-    _pruneBackups(targetDir, source.stem, config.backupKeep)
+    _pruneBackups(directory, source.stem, config.backupKeep)
     return target
 
 
 def _pruneBackups(directory: Path, prefix: str, keep: int) -> None:
-    # Borra los respaldos más viejos para no llenar el disco.
+    """Conserva las copias más recientes de esta base y respeta los demás archivos."""
     if keep <= 0:
         return
-    files = sorted(directory.glob(f"{prefix}-*.db"), reverse=True)
-    for old in files[keep:]:
+    # Reconocer también el formato anterior. Un archivo como data-ventas.db
+    # puede ser otra base y nunca debe entrar en la rotación.
+    pattern = re.compile(re.escape(prefix) + r"-\d{8}-\d{6}(?:-\d{6}-[a-z0-9_]+)?\.db")
+    files = [
+        path
+        for path in directory.iterdir()
+        if pattern.fullmatch(path.name) and not path.is_symlink() and path.is_file()
+    ]
+    for old in sorted(files, reverse=True)[keep:]:
         old.unlink(missing_ok=True)
