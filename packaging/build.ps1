@@ -17,7 +17,7 @@ pip install -r requirements-dev.txt
 if (Test-Path build) { Remove-Item build -Recurse -Force }
 if (Test-Path dist) { Remove-Item dist -Recurse -Force }
 
-pyinstaller --noconfirm --clean packaging\inventario.spec
+pyinstaller --noconfirm --clean packaging\stock86.spec
 
 Write-Host ""
 Write-Host "Listo. El ejecutable quedó en: dist\Stock86\Stock86.exe"

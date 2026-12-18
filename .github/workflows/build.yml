@@ -156,14 +156,15 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [build, build-old-linux]
-    # Solo se publica una Release cuando el push es una etiqueta v*.
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, build-old-linux, build-macos]
+    # Esperá también el paquete opcional de macOS antes de juntar los artefactos.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.build-old-linux.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -173,6 +174,8 @@ jobs:
         with:
           name: Stock86 ${{ github.ref_name }}
           files: artifacts/*
+          fail_on_unmatched_files: true
+          body_path: ${{ github.ref_name == 'v0.3.1' && 'docs/releases/v0.3.1.md' || '' }}
           body: |
             ## Stock86 ${{ github.ref_name }}
 
@@ -189,7 +192,7 @@ jobs:
             | `Stock86-linux-x64.tar.gz` | Linux x86_64 moderno |
             | `Stock86-linux-old.tar.gz` | Linux x86_64 viejo (glibc 2.31+) |
             | `Stock86-linux-arm64.tar.gz` | Linux ARM64 |
-            | `Stock86-macos-arm.zip` | macOS Apple Silicon |
+            | `Stock86-macos-arm.zip` | macOS Apple Silicon, si figura entre los archivos |
 
             Descomprimí el archivo y ejecutá `Stock86` (o `Stock86.exe` en Windows).
 
