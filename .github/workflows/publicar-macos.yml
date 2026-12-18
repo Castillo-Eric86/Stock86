@@ -1,0 +1,68 @@
+name: Publicar paquete de macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Etiqueta de la release existente (por ejemplo, v0.3.1)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Verificar la versión
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compilar para Apple Silicon
+        run: |
+          test "$(uname -m)" = arm64
+          python -m pip install -r requirements-dev.txt
+          python -m PyInstaller --noconfirm --clean packaging/stock86.spec
+          file dist/Stock86.app/Contents/MacOS/Stock86 | grep -q 'arm64'
+          ditto -c -k --keepParent dist/Stock86.app Stock86-macos-arm.zip
+          unzip -tq Stock86-macos-arm.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stock86-macos-arm
+          path: Stock86-macos-arm.zip
+          if-no-files-found: error
+
+  attach:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Stock86-macos-arm
+      - name: Adjuntar a la release
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset=Stock86-macos-arm.zip
+          existing=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          if grep -Fxq "$asset" <<< "$existing"; then
+            echo "El paquete ya está publicado."
+          else
+            gh release upload "$TAG" "$asset" --repo "$GITHUB_REPOSITORY"
+          fi
